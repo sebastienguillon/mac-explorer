@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+Debug builds only. Xcode moves Debug code into MacExplorer.debug.dylib and injects the test
+bundle into the app; both are separate files the app has to load. The app is signed with a
+self-signed certificate, which carries no Team ID, so the hardened runtime's library validation
+("same Team ID") refuses them and the app cannot start. Release builds have neither file and
+keep library validation on.
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>
