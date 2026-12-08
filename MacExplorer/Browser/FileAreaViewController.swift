@@ -309,9 +309,13 @@ final class FileAreaViewController: NSViewController {
     }
 
     /// Where inodes last, a folder keeps its inode when renamed or moved; elsewhere it is known
-    /// by its path.
+    /// by its path. On one mounted volume: two volumes mounted at once can have one volume key
+    /// (two exFAT volumes with one serial; two FAT volumes with one, see
+    /// `FolderIdentity.volumeKey`), and the folders at one path on each are two folders.
     private static func isSameFolder(_ a: FolderIdentity, _ b: FolderIdentity) -> Bool {
-        guard a.key.volume == b.key.volume, a.supportsPersistentIDs == b.supportsPersistentIDs else { return false }
+        guard a.key.volume == b.key.volume, a.volumeRootPath == b.volumeRootPath,
+            a.supportsPersistentIDs == b.supportsPersistentIDs
+        else { return false }
         return a.supportsPersistentIDs ? a.inode == b.inode : a.key.path.utf8.elementsEqual(b.key.path.utf8)
     }
 

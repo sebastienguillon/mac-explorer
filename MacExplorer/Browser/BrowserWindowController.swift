@@ -315,9 +315,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         /// Tests: run as the window starts watching a folder, standing in for a rename made then.
         var onWatchForTesting: ((FolderIdentity) -> Void)?
 
-        /// Tests: every folder this window finds is taken as on a volume keyed by path (FAT,
-        /// exFAT, network shares), as `show(identityForTesting:)` does for one folder, so that its
-        /// renames and moves are followed as there. One window's choice: tests run side by side.
+        /// Tests: every folder this window finds is taken as on a FAT or exFAT volume (keyed by
+        /// path, the key spelled by the listings: `FolderIdentity.resolve(_:keyedByPath:)`), so
+        /// that its renames and moves are followed as there, and what it stores is kept for its
+        /// folder as there. One window's choice: tests run side by side.
         var findsFoldersKeyedByPathForTesting = false
 
         /// Tests: what the window holds, and the volume it reads through it as a test models it.
@@ -329,15 +330,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     /// The folder at `url`, as this window takes it.
     private func resolve(_ url: URL) -> FolderIdentity? {
-        guard let identity = FolderIdentity.resolve(url) else { return nil }
         #if DEBUG
-            if findsFoldersKeyedByPathForTesting {
-                return FolderIdentity(
-                    key: identity.key, url: identity.url, inode: identity.inode,
-                    volumeRootPath: identity.volumeRootPath, supportsPersistentIDs: false)
-            }
+            return FolderIdentity.resolve(url, keyedByPath: findsFoldersKeyedByPathForTesting)
+        #else
+            return FolderIdentity.resolve(url)
         #endif
-        return identity
     }
 
     /// The window has a descriptor and a watcher on its folder.
@@ -357,6 +354,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         watcher = nil
         held.holdShown(identity.path, keeping: keepingDescriptor)
         held.holdAbove(identity)
+        tellLetGo()
         watcher = FolderWatcher(folder: identity.url) { [weak self] in self?.folderContentsChanged() }
         if !isInPlace(identity) { scheduleFolderCheck() }
     }
@@ -367,6 +365,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         watcher?.stop()
         watcher = nil
         held.letGo()
+        tellLetGo()
     }
 
     /// A sidebar click shows the place and leaves the keyboard with the files, as in Finder.
@@ -414,10 +413,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         folderCheck = nil
         guard let folder else { return }
         held.read()
-        if let seen = pathKeyedPlaces(),
-            seen.own.map({ !Self.sameKey($0, folder) }) == true || seen.above.contains(where: { !Self.sameKey($0.old, $0.new) })
+        let seen = pathKeyedPlaces()
+        tellGone(seen?.trashed ?? [])
+        if let seen,
+            seen.own.map({ !Self.sameKey($0, folder) }) == true
+                || seen.above.contains(where: { !Self.sameKey($0.move.old, $0.move.new) })
         {
-            Self.followPathKeyedMoves(on: folder.key.volume, in: store)
+            Self.followPathKeyedMoves(on: folder.key.volume, mount: folder.volumeRootPath, in: store)
             if self.folder != folder { return }
         }
         if Self.isDirectory(folder.url) { return showFolderAtItsPath(folder) }
@@ -452,12 +454,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// inode, fatfix round 2, `u11.sh fat`]. The watcher needs nothing: it watches the path,
     /// and goes on reporting for whatever folder is there. The folders above are held again, as
     /// they are now.
+    ///
+    /// The folder found again is held through what this look found (`FolderIdentity.looks`): on a
+    /// FAT or exFAT volume each folder held keeps what the listing pass of its name told now.
     private func showFolderAtItsPath(_ folder: FolderIdentity) {
-        if let identity = replacement(of: folder) { return show(identity, selecting: currentSelection) }
+        let found = resolve(folder.url)
+        if let identity = replacement(found, of: folder) { return show(identity, selecting: currentSelection) }
+        // The same folder, by key and inode: equal to `folder`, with this look's passes.
+        let looked = found ?? folder
         if held.stamp(at: folder.path) != nil && !held.holds(held.shown, at: folder.path) {
-            watch(folder)
+            watch(looked)
         } else {
-            held.holdAbove(folder)
+            held.holdAbove(looked)
+            tellLetGo()
         }
         fileArea.reload()
     }
@@ -495,17 +504,62 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     /// On a volume keyed by path, where the shown folder is now (nil: nowhere its descriptor
-    /// proves, or in a Trash), and each folder held above it (`FolderAncestry.placesAbove`), but
+    /// proves, or in a Trash), and each folder held above it (`FolderAncestry.placed`), but
     /// one moved to a Trash: like the shown folder, it is gone, and its rows (with those of all it
     /// holds) stay at its path for Put Back. Told its move, the store sent them into the Trash,
-    /// where Put Back left them [fatfix round 3 check, `trash.sh`].
-    private func pathKeyedPlaces() -> (own: FolderIdentity?, above: [FolderAncestry.Move])? {
+    /// where Put Back left them [fatfix round 3 check, `trash.sh`]. The folders held that were
+    /// found in a Trash so (the shown one, or one above it) are given as `trashed`: they are
+    /// seen gone (`tellGone`).
+    private func pathKeyedPlaces() -> (
+        own: FolderIdentity?, above: [(held: FolderAncestry.Held, move: FolderAncestry.Move)], trashed: [FolderAncestry.Held]
+    )? {
         guard let folder, !folder.supportsPersistentIDs else { return nil }
         var own: FolderIdentity?
-        if let path = held.place(of: held.shown), !Self.isInTrash(path) || Self.isInTrash(folder.path) {
-            own = resolve(URL(fileURLWithPath: path, isDirectory: true)).flatMap { $0.key.volume == folder.key.volume ? $0 : nil }
+        var above: [(held: FolderAncestry.Held, move: FolderAncestry.Move)] = []
+        var trashed: [FolderAncestry.Held] = []
+        if let shown = held.shown, let path = held.place(of: shown) {
+            if !Self.isInTrash(path) || Self.isInTrash(folder.path) {
+                own = resolve(URL(fileURLWithPath: path, isDirectory: true)).flatMap { $0.key.volume == folder.key.volume ? $0 : nil }
+            } else {
+                trashed.append(shown)
+            }
         }
-        return (own, held.placesAbove(of: folder).filter { !Self.isInTrash($0.new.path) || Self.isInTrash($0.old.path) })
+        for placed in held.placed(above: folder) {
+            if !Self.isInTrash(placed.move.new.path) || Self.isInTrash(placed.move.old.path) {
+                above.append(placed)
+            } else {
+                trashed.append(placed.held)
+            }
+        }
+        return (own, above, trashed)
+    }
+
+    /// Tells the store which folders this window saw go, on a FAT or exFAT volume: those the
+    /// kqueue of the descriptor held on them told deleted, and those just found in a Trash
+    /// (`trashed`, from `pathKeyedPlaces`). There a row is kept for the folder it was made for,
+    /// and a folder made where one was deleted, or put back from a Trash, is to the user the
+    /// same folder: the store then gives the rows at and under the gone folder's key by path
+    /// again (`FolderSettingsStore.foldersGone`). Not told, the folder made again was refused
+    /// them as another folder, and showed the defaults. A folder replaced while no window held
+    /// it is not seen gone, and is refused them: nothing proves what happened to the first one.
+    /// Each folder is told once, after every read of the kqueue and before any move seen with it
+    /// is told.
+    private func tellGone(_ trashed: [FolderAncestry.Held]) {
+        guard let folder, folder.keyedByListing, !folder.supportsPersistentIDs else { return }
+        let gone = held.takeGone(shownKey: folder.key.path, trashed: trashed)
+        guard !gone.isEmpty else { return }
+        store.foldersGone(
+            gone.map { $0.held.departure(from: FolderKey(volume: folder.key.volume, path: $0.path), mount: folder.volumeRootPath) })
+    }
+
+    /// Tells the store of the folders this window let go of on a FAT or exFAT volume away from
+    /// their places, whose leaving it had not told (rule B15m, `FolderAncestry.takeLeaving`):
+    /// B15's check then runs for their keys. Told at once, before the window reads the settings
+    /// of what it holds now: the other of two folders listed alike was given the rows.
+    private func tellLetGo() {
+        let (gone, left) = held.takeLeaving()
+        if !gone.isEmpty { store.foldersGone(gone) }
+        if !left.isEmpty { store.foldersLeft(left) }
     }
 
     /// Each window sees a rename through its own watcher, at its own time. Settings keyed by
@@ -523,19 +577,50 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// fat`, `parentundo.sh fat`]. A folder that stayed is told at its own place, so it keeps its
     /// rows when a folder above it moves away around it (P renamed Q, a new P made, P/b moved
     /// back into it): they went with P to Q/b [fatfix round 3, `hbackin.sh`].
-    private static func followPathKeyedMoves(on volume: String, in store: FolderSettingsStore) {
+    ///
+    /// The windows asked are those of the volume mounted at `mount`. Two volumes mounted at once
+    /// can have one key (two exFAT volumes with one serial; two FAT volumes with one, see
+    /// `FolderIdentity.volumeKey`), and their folders at one path one key. A window on the other
+    /// volume's folder answered that its folder had stayed at the key the renamed one left, and
+    /// the row stayed with it or went with the rename by the order of the windows.
+    ///
+    /// Each window asked also tells the folders it saw go (`tellGone`), all of them before the
+    /// moves are told: the store forgets a gone folder at the key it had, and the rows a move
+    /// then brings to that key arrive as they are.
+    ///
+    /// On a FAT or exFAT volume each folder that left its key is told with what the window saw
+    /// of it: its inode and when it was last seen there (`FolderSettingsStore.Departure`, rule
+    /// B15). Whether the volume is one is told by the window's own folder: the identities of
+    /// the folders above were built without looking (`FolderAncestry.placed`).
+    private static func followPathKeyedMoves(on volume: String, mount: String, in store: FolderSettingsStore) {
         let seen = openControllers.allObjects.compactMap {
-            window -> (window: BrowserWindowController, old: FolderIdentity, new: FolderIdentity?, above: [FolderAncestry.Move])? in
-            guard !window.isClosed, window.store === store, let folder = window.folder, folder.key.volume == volume else {
-                return nil
-            }
+            window -> (
+                window: BrowserWindowController, old: FolderIdentity, new: FolderIdentity?,
+                above: [(held: FolderAncestry.Held, move: FolderAncestry.Move)]
+            )? in
+            guard !window.isClosed, window.store === store, let folder = window.folder, folder.key.volume == volume,
+                folder.volumeRootPath == mount
+            else { return nil }
             window.held.read()
-            return window.pathKeyedPlaces().map { (window, folder, $0.own, $0.above) }
+            guard let places = window.pathKeyedPlaces() else { return nil }
+            window.tellGone(places.trashed)
+            return (window, folder, places.own, places.above)
         }
-        store.foldersMoved(FolderAncestry.gathered(own: seen.compactMap { s in s.new.map { (s.old, $0) } }, above: seen.flatMap(\.above)))
+        var departures: [FolderSettingsStore.Departure] = []
+        for s in seen where s.old.keyedByListing {
+            func left(_ key: FolderKey, _ held: FolderAncestry.Held) {
+                departures.append(held.departure(from: key, mount: mount))
+            }
+            if let new = s.new, !sameKey(new, s.old), let shown = s.window.held.shown { left(s.old.key, shown) }
+            for above in s.above where !sameKey(above.move.old, above.move.new) { left(above.move.old.key, above.held) }
+        }
+        store.foldersMoved(
+            FolderAncestry.gathered(own: seen.compactMap { s in s.new.map { (s.old, $0) } }, above: seen.flatMap { $0.above.map(\.move) }),
+            seen: departures)
         for s in seen {
             guard let new = s.new, !sameKey(new, s.old) else {
                 s.window.held.holdAbove(s.old)
+                s.window.tellLetGo()
                 continue
             }
             // As on other volumes: where another folder now stands at the old path, the window
@@ -548,11 +633,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
     }
 
-    /// The folder now at `folder`'s path, when it is not `folder` any more. Inodes only tell
-    /// folders apart where they last.
-    private func replacement(of folder: FolderIdentity) -> FolderIdentity? {
-        guard let identity = resolve(folder.url), Self.isDirectory(identity.url) else { return nil }
-        let same = (identity.inode == folder.inode || !folder.supportsPersistentIDs) && Self.sameKey(identity, folder)
+    /// The folder now at `folder`'s path (`found`, as a look resolved that path), when it is not
+    /// `folder` any more. Inodes tell folders apart where they last, and on a FAT or exFAT volume
+    /// (`keyedByListing`): there another inode at the same key is another folder, shown anew so
+    /// that it reads and stores through its own identity. Left on the identity of the folder that
+    /// stood there, the window could store nothing for it (`FolderSettingsStore.set` writes
+    /// nothing through an identity whose folder was replaced).
+    private func replacement(_ found: FolderIdentity?, of folder: FolderIdentity) -> FolderIdentity? {
+        guard let identity = found, Self.isDirectory(identity.url) else { return nil }
+        let same =
+            Self.sameKey(identity, folder)
+            && (identity.inode == folder.inode || !(folder.supportsPersistentIDs || folder.keyedByListing))
         return same ? nil : identity
     }
 

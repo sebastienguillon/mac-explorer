@@ -77,7 +77,7 @@ struct PathKeyedAncestorTests {
     /// folder (those that stayed left out).
     private func moved(_ held: FolderAncestry, above shown: String) throws -> [String] {
         let base = try scratch.identity("").key.path
-        return held.placesAbove(of: try keyed(shown)).filter { !$0.old.key.path.utf8.elementsEqual($0.new.key.path.utf8) }.map {
+        return held.placed(above: try keyed(shown)).map(\.move).filter { !$0.old.key.path.utf8.elementsEqual($0.new.key.path.utf8) }.map {
             "\($0.old.key.path.dropFirst(base.count + 1))>\($0.new.key.path.dropFirst(base.count + 1))"
         }
     }
@@ -895,20 +895,14 @@ struct PathKeyedAncestorTests {
     // MARK: FAT and exFAT, for real
 
     /// A `-nobrowse` copy of the image `variable` names, attached under `MX_VOLUME_DIR`, its root
-    /// passed to `body`, detached and removed after it. Opt-in: `MX_VOLUME_TESTS=1`.
+    /// passed to `body`, detached and removed after it (`withRealVolumes`, which also forgets
+    /// the names remembered for keys at each attach). Opt-in: `MX_VOLUME_TESTS=1`.
     private func onRealVolume(_ variable: String, _ body: (String) async throws -> Void) async throws {
-        let environment = ProcessInfo.processInfo.environment
-        let directory = try #require(environment["MX_VOLUME_DIR"])
-        guard let image = environment[variable] else { return }
-        let base = URL(fileURLWithPath: directory).appendingPathComponent("ancestor-\(UUID().uuidString)")
-        let mountPoint = base.appendingPathComponent("vol")
-        try FileManager.default.createDirectory(at: mountPoint, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: base) }
-        let copy = base.appendingPathComponent("image.dmg")
-        try FileManager.default.copyItem(at: URL(fileURLWithPath: image), to: copy)
-        try #require(hdiutil(["attach", "-nobrowse", "-noautoopen", "-mountpoint", mountPoint.path, copy.path]) == 0)
-        defer { _ = hdiutil(["detach", mountPoint.path, "-force"]) }
-        try await body(try #require(FolderIdentity.canonicalPath(of: mountPoint)))
+        try await withRealVolumes(variable) { volumes in
+            let volume = try volumes.volume()
+            try volume.attach()
+            try await body(volume.path)
+        }
     }
 
     /// Opt-in (`MX_VOLUME_TESTS=1`, `MX_VOLUME_DIR`, `MX_FAT_IMAGE`, and `MX_EXFAT_IMAGE` for
@@ -955,10 +949,15 @@ struct PathKeyedAncestorTests {
     /// cluster), and the descriptor of the deleted folder still answers with it. "again": the
     /// window on X, X deleted and made again, text size 15 chosen in the new X, X renamed W: W
     /// keeps 15. "moved": X (text 15) renamed Y, Y deleted, a new Y made, before the window
-    /// looks: the new Y gets nothing, X's choice stays at X. "above": P made just before the
+    /// looks: the new Y gets nothing, and X's choice stays at X, where a new X is not given it.
+    /// The row was made for the folder renamed Y and deleted there: its kqueue told NOTE_DELETE
+    /// with NOTE_RENAME, which proves no deletion at X, and the new X is another folder (another
+    /// inode). Given by path alone, the row went to that new X. "above": P made just before the
     /// window shows P/a; P/a moved out, P deleted, N made (P's inode, and in P's 2 s birth-time
-    /// step), P/a moved into N, before the window looks: N gets none of P's choice. Before the
-    /// fix all three failed on FAT [fatfix round 2: `reuse.sh`, `held-u09`, `falsematch.sh`].
+    /// step), P/a moved into N, before the window looks: N gets none of P's choice, and a new P
+    /// takes it (P was held above the shown folder and told deleted alone: its row is given by
+    /// path again). Before the fix all three failed on FAT [fatfix round 2: `reuse.sh`,
+    /// `held-u09`, `falsematch.sh`].
     @Test(
         .enabled(if: ProcessInfo.processInfo.environment["MX_VOLUME_TESTS"] == "1"),
         arguments: ["MX_FAT_IMAGE", "MX_EXFAT_IMAGE"], ["again", "moved", "above"])
@@ -1008,7 +1007,7 @@ struct PathKeyedAncestorTests {
                 try await Task.sleep(for: .milliseconds(600))
                 #expect(store.overrides(for: try identity("t/Y")).isEmpty)
                 try make("t/X")
-                #expect(store.overrides(for: try identity("t/X")).textSize == 15)
+                #expect(store.overrides(for: try identity("t/X")).isEmpty)
                 #expect(store.storedFolderCount == 1)
             default:
                 try make("t/W")
@@ -1036,8 +1035,11 @@ struct PathKeyedAncestorTests {
     }
 
     /// Opt-in, as above: `applyFromAComposedNameKeysSubfoldersAsOnDisk` on FAT and exFAT, where
-    /// a listing spells the composed names decomposed while `realpath` (and so a window's key)
-    /// keeps them composed [measured, fatfix round 3, `spike/nfc`].
+    /// a listing spells the composed names decomposed while `realpath` keeps them composed
+    /// [measured, fatfix round 3, `spike/nfc`]. The window's key and the paths of the scan's
+    /// targets are the listed bytes, whatever `realpath` says, and each subfolder reads its row
+    /// after another process looked it up composed (a session in which another process is the
+    /// first to look: `RealVolumeTests.applyRecordsTheListedInodesOnARealVolume`).
     @Test(
         .enabled(if: ProcessInfo.processInfo.environment["MX_VOLUME_TESTS"] == "1"),
         arguments: ["MX_FAT_IMAGE", "MX_EXFAT_IMAGE"])
@@ -1057,13 +1059,21 @@ struct PathKeyedAncestorTests {
             defer { controller.close() }
             #expect(controller.navigate(to: try identity(p).url))
             #expect(await eventually { !controller.isBusy && controller.isWatchingFolder })
+            let listedP = "t/Pe\u{301}"
+            let listedEte = "E\u{301}te\u{301}"
+            #expect(controller.folder?.key.path.utf8.elementsEqual(listedP.utf8) == true, "\(controller.folder?.key.path ?? "-")")
             controller.userChanged { $0.sortKey = .size }
-            guard case .applied = await controller.applyViewOptionsToSubfolders(answer: true) else {
+            guard case .applied(let record) = await controller.applyViewOptionsToSubfolders(answer: true) else {
                 Issue.record("Apply did not run")
                 return
             }
             await waitUntilIdle(controller)
+            // By bytes: Strings call a composed and a decomposed name equal.
+            #expect(
+                Set(record.targets.map { Array($0.path.utf8) })
+                    == Set([listedP + "/a", listedP + "/" + listedEte, listedP + "/" + listedEte + "/c"].map { Array($0.utf8) }))
             for folder in [p + "/a", p + "/" + ete, p + "/" + ete + "/c"] {
+                #expect(lookedUpByAnotherProcess(volume + "/" + folder), "\(folder)")
                 #expect(store.overrides(for: try identity(folder)).sortKey == .size, "\(folder)")
             }
             #expect(Darwin.rename(volume + "/" + p, volume + "/t/Q") == 0)

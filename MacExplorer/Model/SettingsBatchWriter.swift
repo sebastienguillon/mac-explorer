@@ -11,6 +11,9 @@ nonisolated struct StoredRow: Sendable, Equatable {
     let updated: Double
     let parent: UInt64?
     let name: String?
+    /// The row's mark (the column `made_for`): on a listed volume (FAT, exFAT), the inode of the
+    /// folder a row keyed by path was made for. Nil for a row without one.
+    var madeFor: UInt64? = nil
 }
 
 /// What one Apply to Subfolders wrote, enough to undo it (and to redo it: the source's record
@@ -39,10 +42,12 @@ nonisolated struct ApplyRecord: Sendable {
     let moveMark: Int
     var inserted: [WrittenRow] = []
     var replaced: [WrittenRow] = []
-    /// Targets' rows that became empty, and rows of vanished folders settled at the targets'
-    /// places.
+    /// Targets' rows that became empty, and rows other folders left at the targets' places,
+    /// settled: those of vanished folders and, on a listed volume, those marked for another
+    /// folder than the target, and those without a mark at the path of a target listed alike
+    /// (kept "owner unknown", rule B15j: an undo puts them back refused to every folder).
     var deleted: [StoredRow] = []
-    /// How many of `deleted` were vanished folders' rows (settled adoptions).
+    /// How many of `deleted` were other folders' rows (settled).
     var settled = 0
 
     var volume: String { folder.key.volume }
@@ -59,8 +64,8 @@ nonisolated struct ApplyRecord: Sendable {
     /// `moveMark` on, as the store applied them to its rows): on a volume keyed by path a
     /// folder's row goes with the folder when a window sees it renamed or moved, so the rows
     /// Apply wrote, and the targets, are where those moves took them. A folder made since at a
-    /// place one of them left is another folder, never taken for it. Rows and targets known by
-    /// inode do not move.
+    /// place one of them left is another folder, never taken for it. Each keeps its mark
+    /// (`madeFor`): it is still the same folder's. Rows and targets known by inode do not move.
     func following(_ batches: [[(old: String, new: String)]]) -> ApplyRecord {
         guard !persistentIDs, !batches.isEmpty else { return self }
         func follow(_ path: String) -> String { FolderPath.following(path, through: batches) }
@@ -69,7 +74,8 @@ nonisolated struct ApplyRecord: Sendable {
             guard target.inode == nil else { return target }
             let path = follow(target.path)
             return SubfolderTarget(
-                path: path, inode: nil, parentInode: target.parentInode, name: FolderPath.lastComponent(of: path))
+                path: path, inode: nil, parentInode: target.parentInode, name: FolderPath.lastComponent(of: path),
+                madeFor: target.madeFor, listedAlike: target.listedAlike)
         }
         func followed(_ row: WrittenRow) -> WrittenRow {
             guard row.inode == nil else { return row }
@@ -82,7 +88,8 @@ nonisolated struct ApplyRecord: Sendable {
             let path = follow(row.path)
             return StoredRow(
                 volume: row.volume, inode: nil, path: path, settings: row.settings, updated: row.updated,
-                parent: row.parent, name: row.name.map { _ in FolderPath.lastComponent(of: path) })
+                parent: row.parent, name: row.name.map { _ in FolderPath.lastComponent(of: path) },
+                madeFor: row.madeFor)
         }
         return record
     }
@@ -111,9 +118,29 @@ nonisolated enum SettingsBatchWriter {
     /// places, so none can later replace what Apply gave (step 1 hands a deleted folder's row
     /// to a folder made again at its place). One transaction: all or nothing. `moveMark`: see
     /// `ApplyRecord.moveMark`.
+    ///
+    /// On a listed volume (FAT, exFAT: the targets carry `madeFor`) a row keyed by path is one
+    /// folder's own, by its mark (`FolderSettingsStore.pathOnlyRow`), and so are Apply's rows:
+    /// - a row Apply inserts is marked for the target, with the inode the scan read;
+    /// - a row without a mark at a target's path is the target's by path, as before. A fresh
+    ///   Apply (`fresh`), whose scan has just found the target there, makes it the target's own,
+    ///   unless the row already holds exactly what Apply would write: such a row is not written
+    ///   at all (as on every volume), so it stays without a mark until its folder reads it and
+    ///   is given it (`FolderSettingsStore.pathOnlyRow`). A redo looks at no folder and leaves
+    ///   it without a mark;
+    /// - a row marked for another folder is not the target's: that folder was replaced by the
+    ///   target while no window looked, or replaced the target since. A fresh Apply removes it
+    ///   (kept for undo, counted as settled) and gives the target a row of its own, with nothing
+    ///   of that folder's. A redo cannot tell which of the two stands there now: it leaves the
+    ///   row and gives that target nothing;
+    /// - a row without a mark at the path of a target listed alike (`SubfolderTarget.listedAlike`)
+    ///   is handled the same way: another folder can have that path, and the row may be that
+    ///   one's. Merged into, its window size and whatever else it holds would stay with the
+    ///   target. It is kept for undo with the mark "owner unknown" (rule B15j).
+    /// `fresh` is false for a redo, whose targets were found by an earlier scan.
     static func apply(
         _ source: FolderViewOverrides, to targets: [SubfolderTarget], on folder: FolderIdentity, moveMark: Int,
-        connection: SQLiteConnection, hooks: Hooks?
+        connection: SQLiteConnection, hooks: Hooks?, fresh: Bool = true
     ) throws -> ApplyRecord {
         try hooks?.connectionOpened?(connection)
         var record = ApplyRecord(folder: folder, source: source.viewOptions, targets: targets, moveMark: moveMark)
@@ -125,10 +152,32 @@ nonisolated enum SettingsBatchWriter {
 
         try connection.transaction {
             for target in targets {
-                let own = try ownRow(of: target, volume: volume, persistentIDs: record.persistentIDs, connection)
+                var own = try ownRow(of: target, volume: volume, persistentIDs: record.persistentIDs, connection)
                 if record.persistentIDs, let inode = target.inode {
                     try settle(at: target, inode: inode, on: folder, connection: connection, record: &record)
                 }
+                // Another folder's row at the target's path: marked for another inode, or marked
+                // at all when the target's inode identifies nothing. Or a row that cannot be
+                // shown to be the target's: without a mark, where two folders can have the path.
+                if !record.persistentIDs, let other = own, let found = target.madeFor,
+                    other.row.madeFor.map({ $0 != found }) ?? target.listedAlike
+                {
+                    guard fresh else { continue }
+                    let delete = try connection.prepared("DELETE FROM folder_views WHERE id = ?1")
+                    connection.bind(delete, 1, other.id)
+                    try connection.stepDone(delete)
+                    // Rule B15j: a row without a mark comes back from an undo "owner unknown",
+                    // refused to every folder. It was no folder's to give while the two were
+                    // listed alike; by the undo one of them may have left, and the row, put back
+                    // without a mark, went to the other, or followed the one that moved to a
+                    // place where it is listed alone [re-code F3]. The bits of 2^64 - 1 are -1.
+                    var settled = other.row
+                    if settled.madeFor == nil { settled.madeFor = UInt64.max }
+                    record.deleted.append(settled)
+                    record.settled += 1
+                    own = nil
+                }
+                let recorded = mark(for: target, persistentIDs: record.persistentIDs)
                 let existing =
                     own.flatMap { try? decoder.decode(FolderViewOverrides.self, from: Data($0.settings.utf8)) }
                     ?? FolderViewOverrides()
@@ -152,7 +201,13 @@ nonisolated enum SettingsBatchWriter {
                         connection.bind(update, 5, target.parentInode)
                         connection.bind(update, 6, target.name)
                     } else {
-                        update = try connection.prepared("UPDATE folder_views SET settings = ?2, updated = ?3 WHERE id = ?1")
+                        // A mark the row has stays. One it lacks is given by a fresh Apply only.
+                        update = try connection.prepared(
+                            """
+                            UPDATE folder_views SET settings = ?2, updated = ?3, made_for = COALESCE(made_for, ?4)
+                            WHERE id = ?1
+                            """)
+                        connection.bind(update, 4, fresh ? recorded : nil)
                     }
                     connection.bind(update, 1, own.id)
                     connection.bind(update, 2, json)
@@ -164,8 +219,8 @@ nonisolated enum SettingsBatchWriter {
                 } else {
                     let insert = try connection.prepared(
                         """
-                        INSERT INTO folder_views(volume, inode, path, settings, updated, parent, name)
-                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                        INSERT INTO folder_views(volume, inode, path, settings, updated, parent, name, made_for)
+                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                         """)
                     connection.bind(insert, 1, volume)
                     connection.bind(insert, 2, record.persistentIDs ? target.inode : nil)
@@ -174,6 +229,7 @@ nonisolated enum SettingsBatchWriter {
                     connection.bind(insert, 5, now)
                     connection.bind(insert, 6, record.persistentIDs ? target.parentInode : nil)
                     connection.bind(insert, 7, record.persistentIDs ? target.name : nil)
+                    connection.bind(insert, 8, recorded)
                     try connection.stepDone(insert)
                     record.inserted.append(
                         ApplyRecord.WrittenRow(
@@ -190,8 +246,11 @@ nonisolated enum SettingsBatchWriter {
     /// back, so a subfolder changed since keeps its later choice. Each is found by its folder,
     /// so another folder's row is never touched (on a volume keyed by path, `record` must be
     /// followed to where its folders are now: `ApplyRecord.following(_:)`). Rows Apply removed
-    /// come back unless the folder has a row again. A settled row coming back means a folder
-    /// made again at its place adopts it again, as it would have before Apply. One transaction.
+    /// come back unless the folder has a row again, each with the mark it was kept with: the
+    /// one it had, or "owner unknown" for a row without a mark settled (B15j). A settled row
+    /// coming back means a folder made again at its place adopts it again, as it would have
+    /// before Apply (on a listed volume: the folder it was made for finds it again, and no
+    /// other). One transaction.
     static func revert(_ record: ApplyRecord, connection: SQLiteConnection, hooks: Hooks?) throws {
         try hooks?.connectionOpened?(connection)
         try connection.transaction {
@@ -200,8 +259,8 @@ nonisolated enum SettingsBatchWriter {
                 if try rowExists(for: row, connection) { continue }
                 let insert = try connection.prepared(
                     """
-                    INSERT INTO folder_views(volume, inode, path, settings, updated, parent, name)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    INSERT INTO folder_views(volume, inode, path, settings, updated, parent, name, made_for)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                     """)
                 connection.bind(insert, 1, row.volume)
                 connection.bind(insert, 2, row.inode)
@@ -210,6 +269,7 @@ nonisolated enum SettingsBatchWriter {
                 connection.bind(insert, 5, row.updated)
                 connection.bind(insert, 6, row.parent)
                 connection.bind(insert, 7, row.name)
+                connection.bind(insert, 8, row.madeFor)
                 try connection.stepDone(insert)
             }
             hooks?.beforeCommit?()
@@ -311,12 +371,15 @@ nonisolated enum SettingsBatchWriter {
         let statement: OpaquePointer
         if persistentIDs, let inode = target.inode {
             statement = try connection.prepared(
-                "SELECT id, inode, path, settings, updated, parent, name FROM folder_views WHERE volume = ?1 AND inode = ?2")
+                """
+                SELECT id, inode, path, settings, updated, parent, name, made_for FROM folder_views
+                WHERE volume = ?1 AND inode = ?2
+                """)
             connection.bind(statement, 2, inode)
         } else {
             statement = try connection.prepared(
                 """
-                SELECT id, inode, path, settings, updated, parent, name FROM folder_views
+                SELECT id, inode, path, settings, updated, parent, name, made_for FROM folder_views
                 WHERE volume = ?1 AND path = ?2 AND inode IS NULL
                 """)
             connection.bind(statement, 2, target.path)
@@ -380,10 +443,10 @@ nonisolated enum SettingsBatchWriter {
     /// batch grew with the square of its size (20,000 subfolders in 53 s, 55,000 not done in
     /// 120 s) [measured: `verify-wp3`, `wp3-fix-spike`]. The tests check the plan.
     static let placeCandidatesQuery = """
-        SELECT id, inode, path, settings, updated, parent, name FROM folder_views
+        SELECT id, inode, path, settings, updated, parent, name, made_for FROM folder_views
         WHERE volume = ?1 AND (inode IS NULL OR inode != ?2) AND path = ?3
         UNION
-        SELECT id, inode, path, settings, updated, parent, name FROM folder_views
+        SELECT id, inode, path, settings, updated, parent, name, made_for FROM folder_views
         WHERE volume = ?1 AND (inode IS NULL OR inode != ?2) AND parent = ?4 AND name = ?5
         """
 
@@ -396,7 +459,7 @@ nonisolated enum SettingsBatchWriter {
         else { return row }
         return StoredRow(
             volume: row.volume, inode: inode, path: path, settings: row.settings, updated: row.updated, parent: nil,
-            name: FolderPath.lastComponent(of: path))
+            name: FolderPath.lastComponent(of: path), madeFor: row.madeFor)
     }
 
     /// The targets of a redone Apply where their folders are now (found by their inodes). One
@@ -408,7 +471,9 @@ nonisolated enum SettingsBatchWriter {
             let location = folder.locationOfFolder(withInode: inode)
             if location == .gone { return nil }
             guard let path = newPath(location, leaving: target.path, on: folder) else { return target }
-            return SubfolderTarget(path: path, inode: inode, parentInode: nil, name: FolderPath.lastComponent(of: path))
+            return SubfolderTarget(
+                path: path, inode: inode, parentInode: nil, name: FolderPath.lastComponent(of: path),
+                madeFor: target.madeFor, listedAlike: target.listedAlike)
         }
     }
 
@@ -437,13 +502,22 @@ nonisolated enum SettingsBatchWriter {
         return try connection.stepRow(statement)
     }
 
-    /// Columns id, inode, path, settings, updated, parent, name.
+    /// Columns id, inode, path, settings, updated, parent, name, made_for.
     private static func storedRow(_ statement: OpaquePointer, volume: String, _ connection: SQLiteConnection)
         -> StoredRow
     {
         StoredRow(
             volume: volume, inode: connection.optionalInode(statement, 1), path: connection.text(statement, 2),
             settings: connection.text(statement, 3), updated: sqlite3_column_double(statement, 4),
-            parent: connection.optionalInode(statement, 5), name: connection.optionalText(statement, 6))
+            parent: connection.optionalInode(statement, 5), name: connection.optionalText(statement, 6),
+            madeFor: connection.optionalInode(statement, 7))
+    }
+
+    /// The mark of a row written for `target` (`made_for`): the inode the scan read, where it
+    /// tells one folder from another. None for an inode that identifies nothing, for a target
+    /// found off listed volumes, and on every row keyed by inode.
+    private static func mark(for target: SubfolderTarget, persistentIDs: Bool) -> UInt64? {
+        guard !persistentIDs, let madeFor = target.madeFor, FolderIdentity.isRealInode(madeFor) else { return nil }
+        return madeFor
     }
 }

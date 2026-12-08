@@ -1,5 +1,9 @@
 import Darwin
 
+#if DEBUG
+    import Synchronization
+#endif
+
 /// Lists a directory with `getattrlistbulk(2)`: one system call returns many entries with the
 /// attributes asked for, without a `stat` per entry. Used by Apply to Subfolders' scan, and
 /// meant for the folder-size walker too.
@@ -78,15 +82,28 @@ nonisolated final class BulkDirectoryReader {
     /// one huge directory. Returns 0, or the `errno` that ended the listing early.
     @discardableResult
     func forEachEntry(in fd: Int32, shouldContinue: () -> Bool = { true }, _ body: (Entry) -> Void) -> Int32 {
+        #if DEBUG
+            let end = Self.listingEnd(of: fd)
+            var given = 0
+        #endif
         while true {
             let count = getattrlistbulk(fd, &attributes, buffer, bufferSize, UInt64(FSOPT_PACK_INVAL_ATTRS))
             if count < 0 {
                 if errno == EINTR { continue }
                 return errno
             }
-            if count == 0 { return 0 }
+            if count == 0 {
+                #if DEBUG
+                    if let end, given >= end.after { return end.error }
+                #endif
+                return 0
+            }
             var entry = UnsafeRawPointer(buffer)
             for _ in 0..<count {
+                #if DEBUG
+                    if let end, given >= end.after { return end.error }
+                    given += 1
+                #endif
                 let length = Int(entry.loadUnaligned(as: UInt32.self))
                 body(parse(entry))
                 entry += length
@@ -94,6 +111,26 @@ nonisolated final class BulkDirectoryReader {
             if !shouldContinue() { return ECANCELED }
         }
     }
+
+    #if DEBUG
+        /// Tests: the directory with this device and inode is listed as a volume that fails part
+        /// way through it lists it: its first `after` entries are given, then the listing ends
+        /// with `error`. By directory and behind a lock: tests run side by side, and other
+        /// readers list other directories meanwhile.
+        nonisolated static let listingEndsForTesting = Mutex<[ListedDirectory: (after: Int, error: Int32)]>([:])
+
+        nonisolated struct ListedDirectory: Hashable, Sendable {
+            let device: Int32
+            let inode: UInt64
+        }
+
+        private static func listingEnd(of fd: Int32) -> (after: Int, error: Int32)? {
+            guard listingEndsForTesting.withLock({ !$0.isEmpty }) else { return nil }
+            var info = stat()
+            guard fstat(fd, &info) == 0 else { return nil }
+            return listingEndsForTesting.withLock { $0[ListedDirectory(device: info.st_dev, inode: UInt64(info.st_ino))] }
+        }
+    #endif
 
     /// The layout (measured): length, the returned-attributes set, ATTR_CMN_ERROR right after
     /// it, then the common attributes in bit order (NAME, DEVID, OBJTYPE, FNDRINFO, FLAGS,

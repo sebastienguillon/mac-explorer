@@ -25,6 +25,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     // MARK: Launch
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // Before any folder is found. One observer for the app: a volume can go and another
+        // come with no window on either.
+        for notice in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                self, selector: #selector(volumesDidChange(_:)), name: notice, object: nil)
+        }
         NSApp.mainMenu = MainMenu.build()
         if AppEnvironment.isRunningTests || AppEnvironment.isScripted {
             NSApp.setActivationPolicy(.accessory)
@@ -38,6 +44,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowDidBecomeMain(_:)), name: NSWindow.didBecomeMainNotification, object: nil)
+    }
+
+    /// A volume was mounted or unmounted: the names remembered for the folders of FAT and
+    /// exFAT volumes are forgotten (`FolderSpelling`). They are remembered by device number and
+    /// inode, and another volume, with other names, gets the device number of one that left
+    /// and has the same small inodes [measured: known/volumes, known/stamps]. Both notices come
+    /// for a volume the Finder does not show too, to an app with no window [measured:
+    /// known/critic-cost-and-simplicity, `05-vfs.out`].
+    @objc private func volumesDidChange(_ notification: Notification) {
+        FolderSpelling.forgetAll()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

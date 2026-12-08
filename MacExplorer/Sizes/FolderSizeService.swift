@@ -450,7 +450,7 @@ import os
     /// database is compared with the one its cached rows were computed under (a different one,
     /// or none, drops them), and its cached paths are loaded into the index.
     private func volumeState(for request: SizeRequest) -> VolumeState {
-        let key = request.context.key.volume
+        let key = request.context.sizeVolume
         if let volume = volumes[key] { return volume }
         var info = stat()
         let device: dev_t? = stat(request.context.volumeRootPath, &info) == 0 ? info.st_dev : nil
@@ -611,7 +611,7 @@ import os
     /// Walks run per volume class: 4 on the startup disk, 2 on another local volume, 1 per
     /// network server.
     private static func slot(for request: SizeRequest, limits: Limits) -> (name: String, limit: Int) {
-        let volume = request.context.key.volume
+        let volume = request.context.sizeVolume
         if request.isNetwork {
             let server = volume.hasPrefix("net:") ? URL(string: String(volume.dropFirst(4)))?.host : nil
             return ("server:" + (server ?? volume), limits.networkWalks)
@@ -1840,7 +1840,7 @@ import os
             self.request = request
         }
 
-        var volume: String { request.context.key.volume }
+        var volume: String { request.context.sizeVolume }
         var isActive: Bool { observers.values.contains { $0.isActive } }
         var priority: SizePriority { observers.values.map(\.priority).max() ?? .grace }
     }

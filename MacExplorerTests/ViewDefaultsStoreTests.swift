@@ -294,12 +294,15 @@ struct ViewDefaultsStoreTests {
         #expect(store.storedFolderCount == 2)
 
         let connection = try Connection(scratch.databaseURL)
-        #expect(connection.strings("PRAGMA user_version") == ["4"])
+        #expect(connection.strings("PRAGMA user_version") == ["5"])
         #expect(connection.strings("SELECT name FROM sqlite_master WHERE name = 'view_defaults'") == ["view_defaults"])
         #expect(connection.strings("PRAGMA auto_vacuum") == ["2"])
         #expect(connection.strings("PRAGMA journal_mode") == ["wal"])
         let rows = connection.strings("SELECT settings FROM folder_views ORDER BY id")
         #expect(rows == [stepOne, #"{"thumbnailSize":256}"#])
+        // Schema 5: the kept rows have the new column, and no mark.
+        #expect(connection.strings("SELECT name FROM pragma_table_info('folder_views') WHERE name = 'made_for'") == ["made_for"])
+        #expect(connection.strings("SELECT made_for FROM folder_views ORDER BY id") == ["NULL", "NULL"])
         // Step-1 records re-encode byte for byte.
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -315,7 +318,7 @@ struct ViewDefaultsStoreTests {
         )
     }
 
-    @Test func v4DatabaseOpenedTwiceDoesNotMigrateAgain() throws {
+    @Test func currentDatabaseOpenedTwiceDoesNotMigrateAgain() throws {
         do {
             let store = try openStore()
             var value = FolderViewOverrides()
@@ -331,13 +334,16 @@ struct ViewDefaultsStoreTests {
         let store = try openStore()
         #expect(ContinuousClock.now - start < .seconds(1))
         #expect(store.appDefaults.list.textSize == 15)
-        #expect(other.strings("PRAGMA user_version") == ["4"])
+        #expect(other.strings("PRAGMA user_version") == ["5"])
     }
 
-    @Test func vacuumSkipsWhenAnotherConnectionHoldsTheFile() throws {
-        try scratch.makeFolder("A")
-        let folder = try scratch.identity("A")
-        // A version-4 file that has not been vacuumed yet.
+    /// Two copies of the app open a version-4 file at the same moment (an installed copy and a
+    /// Debug build, or two launches): the second reads version 4, waits for the first one's
+    /// lock, and finds the file migrated when it gets it. Reading the version only before its
+    /// transaction, it added `made_for` again, failed with "duplicate column name", and kept the
+    /// session's choices in memory only [review F3, `ReviewCheckTests`].
+    @Test func migrationRacedByAnotherConnectionStillOpensTheStore() throws {
+        let path = FolderIdentity.fileSystemPath(scratch.databaseURL)
         do {
             let connection = try Connection(scratch.databaseURL)
             let sql = """
@@ -350,10 +356,62 @@ struct ViewDefaultsStoreTests {
                 CREATE INDEX folder_views_place ON folder_views(volume, parent, name);
                 CREATE TABLE view_defaults(scope TEXT PRIMARY KEY CHECK (scope IN ('list', 'thumbnails')),
                     settings TEXT NOT NULL, updated REAL NOT NULL) WITHOUT ROWID;
+                INSERT INTO view_defaults VALUES ('list', '{"textSize":12}', 1);
+                PRAGMA user_version = 4;
+                """
+            #expect(connection.execute(sql) == SQLITE_OK)
+        }
+        // The other copy: it holds the write lock, migrates, and lets go after 300 ms.
+        let locked = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            var db: OpaquePointer?
+            sqlite3_open(path, &db)
+            sqlite3_busy_timeout(db, 5000)
+            sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil)
+            locked.signal()
+            usleep(300_000)
+            sqlite3_exec(
+                db, "ALTER TABLE folder_views ADD COLUMN made_for INTEGER; PRAGMA user_version = 5; COMMIT;", nil, nil, nil)
+            sqlite3_close(db)
+            finished.signal()
+        }
+        locked.wait()
+        var failure: (any Error)?
+        do {
+            let store = try openStore()
+            #expect(store.appDefaults.list.textSize == 12)
+            store.close()
+        } catch {
+            failure = error
+        }
+        finished.wait()
+        #expect(failure == nil, "the store did not open: \(String(describing: failure))")
+        let connection = try Connection(scratch.databaseURL)
+        #expect(connection.strings("PRAGMA user_version") == ["5"])
+        #expect(connection.strings("SELECT count(*) FROM pragma_table_info('folder_views') WHERE name = 'made_for'") == ["1"])
+    }
+
+    @Test func vacuumSkipsWhenAnotherConnectionHoldsTheFile() throws {
+        try scratch.makeFolder("A")
+        let folder = try scratch.identity("A")
+        // A current file that has not been vacuumed yet.
+        do {
+            let connection = try Connection(scratch.databaseURL)
+            let sql = """
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE folder_views(id INTEGER PRIMARY KEY, volume TEXT NOT NULL, inode INTEGER, path TEXT NOT NULL,
+                    settings TEXT NOT NULL, updated REAL NOT NULL, parent INTEGER, name TEXT, made_for INTEGER);
+                CREATE UNIQUE INDEX folder_views_folder ON folder_views(volume, inode) WHERE inode IS NOT NULL;
+                CREATE UNIQUE INDEX folder_views_path_only ON folder_views(volume, path) WHERE inode IS NULL;
+                CREATE INDEX folder_views_path ON folder_views(volume, path);
+                CREATE INDEX folder_views_place ON folder_views(volume, parent, name);
+                CREATE TABLE view_defaults(scope TEXT PRIMARY KEY CHECK (scope IN ('list', 'thumbnails')),
+                    settings TEXT NOT NULL, updated REAL NOT NULL) WITHOUT ROWID;
                 INSERT INTO folder_views(volume, inode, path, settings, updated, name) VALUES
                     ('\(folder.key.volume)', \(Int64(bitPattern: folder.inode)), '\(folder.key.path)', '{"layout":"thumbnails"}', 1, 'A');
                 INSERT INTO view_defaults VALUES ('list', '{"textSize":12}', 1);
-                PRAGMA user_version = 4;
+                PRAGMA user_version = 5;
                 """
             #expect(connection.execute(sql) == SQLITE_OK)
             #expect(connection.strings("PRAGMA auto_vacuum") == ["0"])

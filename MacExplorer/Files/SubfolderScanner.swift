@@ -13,6 +13,17 @@ nonisolated struct SubfolderTarget: Sendable, Equatable {
     let parentInode: UInt64?
     /// The name on disk, byte for byte.
     let name: String
+    /// What the target's row records to stay this folder's own (the column `made_for`), when
+    /// the source was found on a listed volume (FAT, exFAT: `FolderIdentity.keyedByListing`):
+    /// the folder's inode, read from the open folder itself (`fstat`), or 0 when that inode
+    /// identifies nothing. Nil elsewhere: nothing is compared.
+    var madeFor: UInt64? = nil
+    /// True when the source was found on a listed volume and a name on the target's path is
+    /// carried by more than one folder entry of its parent's listing
+    /// (`FolderSpelling.isListedAlike`): another folder can have this very path, so a row
+    /// without a mark there is not shown to be the target's (`SettingsBatchWriter.apply`). The
+    /// scan tells it from its own listings, and says yes for a listing it could not read whole.
+    var listedAlike = false
 }
 
 nonisolated struct SubfolderScan: Sendable {
@@ -76,8 +87,14 @@ nonisolated enum SubfolderScanner {
         }
         guard statted else { return SubfolderScan(unreadable: 1) }
 
+        // Every folder below a source listed alike is listed alike: its path leads through the
+        // source's names. Asked once, here; false at once off listed volumes. The names below
+        // the source are told by the scan's own listings (`list`).
+        let sourceListedAlike = WalkIOPolicy.run { source.isListedAlike }
         let shared = Shared(
-            root: Pending(absolutePath: source.path, relativePath: source.key.path, parentInode: nil, isSource: true))
+            root: Pending(
+                absolutePath: source.path, relativePath: source.key.path, parentInode: nil, isSource: true,
+                listedAlike: sourceListedAlike))
         let context = Context(
             source: source, device: rootInfo.st_dev, includeHidden: includeHidden, policy: policy, cancel: cancel,
             found: found)
@@ -100,13 +117,41 @@ nonisolated enum SubfolderScanner {
     }
 
     /// The stored path of the open folder `fd`, as `FolderIdentity` spells it (`realpath`, and so
-    /// the windows' keys): on FAT and exFAT a listing spells a composed name decomposed, while the
-    /// folder's own path keeps it composed [measured, fatfix round 3, `spike/nfc`]. Elsewhere the
-    /// listing's bytes are the stored ones.
+    /// the windows' keys) on a volume keyed by path that is not a listed one (a network share):
+    /// a listing may spell a name otherwise than the folder's own path does.
+    ///
+    /// Not asked on a listed volume (FAT, exFAT). There the kernel calls a folder what the first
+    /// lookup of the mount session called it, in any case or normalisation [measured:
+    /// known/names, `canary.py`]. A window's key is spelled as the parents' listings spell the
+    /// folder (`FolderSpelling`), and a target's path is made of the same bytes: the source's
+    /// key and the names the scan's own listings give (`childPaths`) [`bulkattrs.py`].
     private static func storedPath(of fd: Int32, source: FolderIdentity) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(fd, F_GETPATH, &buffer) != -1 else { return nil }
         return source.relativePath(ofAbsolute: buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
+    }
+
+    /// A target's `madeFor`, as `FolderIdentity.madeFor` gives it for a folder a window found:
+    /// nil when the source is not on a listed volume, 0 for an inode that identifies nothing (an
+    /// exFAT folder without a cluster), else the inode.
+    static func mark(ofInode inode: UInt64, listed: Bool) -> UInt64? {
+        guard listed else { return nil }
+        return FolderIdentity.isRealInode(inode) ? inode : 0
+    }
+
+    /// The names of one listing's folder entries, to tell those carried by more than one entry.
+    /// Compared byte for byte, as the keys are: `String` takes a composed and a decomposed name
+    /// for one.
+    struct ListedNames {
+        private var once: Set<[UInt8]> = []
+        private var twice: Set<[UInt8]> = []
+
+        mutating func add(_ name: String) {
+            let bytes = Array(name.utf8)
+            if !once.insert(bytes).inserted { twice.insert(bytes) }
+        }
+
+        func isListedTwice(_ name: String) -> Bool { twice.contains(Array(name.utf8)) }
     }
 
     // MARK: Workers
@@ -117,6 +162,9 @@ nonisolated enum SubfolderScanner {
         let parentInode: UInt64?
         /// The source itself is listed but is not a target.
         var isSource = false
+        /// See `SubfolderTarget.listedAlike`: told by the listing this folder was found in, or
+        /// by a name above it.
+        var listedAlike = false
     }
 
     private struct Context: Sendable {
@@ -195,7 +243,8 @@ nonisolated enum SubfolderScanner {
     }
 
     /// Opens `folder` (it becomes a target once it is open: its inode is read from the open
-    /// folder, which gives the canonical one for firmlinks) and lists its subfolders.
+    /// folder, which gives the canonical one for firmlinks, and on a listed volume the one its
+    /// row is marked with) and lists its subfolders.
     private static func list(_ folder: Pending, _ reader: BulkDirectoryReader, _ shared: Shared, _ context: Context)
         -> Outcome
     {
@@ -205,19 +254,31 @@ nonisolated enum SubfolderScanner {
         var info = stat()
         guard fstat(fd, &info) == 0 else { return .unreadable }
         let persistent = context.source.supportsPersistentIDs
-        // Rows on volumes keyed by path are found by these bytes.
-        let relative = persistent ? folder.relativePath : storedPath(of: fd, source: context.source) ?? folder.relativePath
+        let listed = context.source.keyedByListing && !persistent
+        // Rows on volumes keyed by path are found by these bytes. On a listed volume they are
+        // the source's key and the listed names; the kernel's path is another spelling there.
+        let relative =
+            persistent || listed
+            ? folder.relativePath : storedPath(of: fd, source: context.source) ?? folder.relativePath
         let target =
             folder.isSource
             ? nil
             : SubfolderTarget(
                 path: relative, inode: persistent ? UInt64(info.st_ino) : nil,
-                parentInode: persistent ? folder.parentInode : nil, name: FolderPath.lastComponent(of: relative))
+                parentInode: persistent ? folder.parentInode : nil, name: FolderPath.lastComponent(of: relative),
+                madeFor: mark(ofInode: UInt64(info.st_ino), listed: listed),
+                listedAlike: listed && folder.listedAlike)
 
         var children: [Pending] = []
         var skipped: [ProtectedLocations.Root] = []
         var unreadable = 0
+        // On a listed volume: the names of this listing's folder entries, and the children's.
+        var names = ListedNames()
+        var childNames: [String] = []
         let status = reader.forEachEntry(in: fd, shouldContinue: { !context.cancel.isSet }) { entry in
+            // Every folder entry counts, whatever is left out below (a hidden folder, a
+            // package), and so does an entry that could not be read: it may be a folder.
+            if listed, entry.error != 0 || entry.isDirectory { names.add(entry.name) }
             guard entry.error == 0, entry.isDirectory else { return }  // links and aliases are not directories
             if entry.isMountPoint || entry.device != context.device { return }
             if entry.flags & UInt32(SF_DATALESS) != 0 { return }
@@ -232,8 +293,15 @@ nonisolated enum SubfolderScanner {
             }
             children.append(
                 Pending(absolutePath: paths.absolute, relativePath: paths.relative, parentInode: UInt64(info.st_ino)))
+            if listed { childNames.append(name) }
         }
         if status != 0, status != ECANCELED { unreadable += 1 }
+        // Listed alike: below a name that is, or by its own name. A listing that ended early
+        // could hide the second entry of any name.
+        let untold = folder.listedAlike || status != 0
+        for (index, name) in childNames.enumerated() {
+            children[index].listedAlike = untold || names.isListedTwice(name)
+        }
         return .listed(target, children: children, skipped: skipped, unreadable: unreadable)
     }
 
