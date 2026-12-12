@@ -144,14 +144,14 @@ struct FolderSettingsStoreTests {
         #expect(store.settings(for: try scratch.identity("Elsewhere/A")).layout == .thumbnails)
     }
 
-    @Test func folderMadeAgainAtTheSamePathKeepsTheSetting() throws {
+    @Test func folderMadeAgainAtTheSamePathDoesNotInheritDeletedSettings() throws {
         try scratch.makeFolder("A")
         let store = try openStore()
         store.update(try scratch.identity("A")) { $0.layout = .thumbnails }
         try FileManager.default.removeItem(at: scratch.url("A"))
         try scratch.makeFolder("A")
         store.discardCache()
-        #expect(store.settings(for: try scratch.identity("A")).layout == .thumbnails)
+        #expect(store.settings(for: try scratch.identity("A")).layout == .list)
     }
 
     @Test func unreadableOptionsAreSkippedNotTheWholeFolder() throws {

@@ -1,70 +1,73 @@
 import Foundation
 
-/// Whether background work may open a folder: `.enter`, or `.skip` with the protected root
-/// the folder is in.
 nonisolated enum PrivacyDecision: Sendable, Equatable {
     case enter
     case skip(ProtectedLocations.Root)
 }
 
-/// Decides, before anything is opened, whether background work (Apply to Subfolders' scan,
-/// and later folder sizes) may go into a folder, so it never makes macOS ask the user for
-/// access they did not ask for.
-///
-/// Listing a parent that holds a protected folder asks nothing; the first read inside it does.
-/// So a protected place is entered only when the user is already inside it (the folder being
-/// viewed is in it), or opened it in this session. `~/Library` and `/private/var/folders` are
-/// treated the same way (guarded): not protected themselves, but they hold every kind of app
-/// data and Full Disk Access folder.
+/// Decides before opening any folder whether background work may enter it without causing
+/// unsolicited macOS TCC privacy prompts.
 nonisolated struct PrivacyPolicy: Sendable {
     let locations: ProtectedLocations
-    /// Canonical path of the folder the user is viewing (its listing succeeded).
+    /// Canonical path of the folder currently viewed by the user (normalised & lowercased).
     let context: String
-    /// Prompting and guarded roots this process listed successfully in this session.
+    /// Lowercased normalised keys of prompting/guarded roots listed in this session.
     let grantedRoots: Set<String>
+
+    init(locations: ProtectedLocations, context: String, grantedRoots: Set<String>) {
+        self.locations = locations
+        self.context = FolderPath.normalised(context)
+        self.grantedRoots = Set(grantedRoots.map { FolderPath.normalised($0).lowercased() })
+    }
 
     func decision(forFolder path: String) -> PrivacyDecision {
         guard let root = locations.root(containing: path) else { return .enter }
-        // The user is inside it: whatever is there was reachable without a new prompt.
-        if FolderPath.isAtOrInside(FolderPath.normalised(context), root.path) { return .enter }
-        if root.kind == .prompting || root.kind == .guarded, grantedRoots.contains(root.path) { return .enter }
+        let key = root.matchKey
+        // The user is already browsing inside this protected root.
+        if FolderPath.isAtOrInsideCaseInsensitive(context, root.path) { return .enter }
+        // Prompting roots (Desktop, Documents, Downloads, CloudStorage/*) and guarded roots
+        // may be entered only after the user explicitly opened them in this session.
+        // App-data and FDA (.silent) roots are NEVER entered unless the user is already inside them.
+        if (root.kind == .prompting || root.kind == .guarded), grantedRoots.contains(key) { return .enter }
         return .skip(root)
     }
 
-    /// Whether any of `folders` may be entered now: a total that left one of them out (a
-    /// skipped root the user has opened since, D15) is out of date.
     func entersAny(_ folders: [String]) -> Bool {
         folders.contains { decision(forFolder: $0) == .enter }
     }
 }
 
-/// The protected places the user opened in this session. Kept in memory only: a grant from an
-/// earlier session proves nothing now (the user may have revoked it), and persisting it would
-/// keep names from inside protected places in a file.
+/// Session-only memory of protected roots the user explicitly opened.
 @MainActor final class PrivacyGrants {
     static let shared = PrivacyGrants(locations: .current)
 
     let locations: ProtectedLocations
+    /// Lowercased normalised root paths granted in this session.
     private(set) var grantedRoots: Set<String> = []
-    /// Told after a root is granted or forgotten, so what was decided with the old set (the
-    /// size rows shown) is decided again.
-    private var changeHandlers: [@MainActor () -> Void] = []
+    private var nextHandlerID = 0
+    private var changeHandlers: [Int: @MainActor () -> Void] = [:]
 
     init(locations: ProtectedLocations) {
         self.locations = locations
     }
 
-    /// `handler` runs after every change of `grantedRoots`, for the life of this object.
-    func onChange(_ handler: @escaping @MainActor () -> Void) {
-        changeHandlers.append(handler)
+    /// Registers a handler called when `grantedRoots` changes; returns a token to unregister.
+    @discardableResult
+    func onChange(_ handler: @escaping @MainActor () -> Void) -> Int {
+        nextHandlerID += 1
+        let id = nextHandlerID
+        changeHandlers[id] = handler
+        return id
     }
 
-    /// Called after each listing of a window's folder. Only an exact prompting or guarded root
-    /// counts: a folder inside one proves nothing (it may be readable through an Open panel or
-    /// a drag). A success records the root; a permission error forgets it.
+    func removeHandler(_ id: Int) {
+        changeHandlers.removeValue(forKey: id)
+    }
+
     func recordListing(of path: String, error: (any Error)?) {
-        guard let root = locations.root(containing: path), root.kind == .prompting || root.kind == .guarded,
-            FolderPath.normalised(path).lowercased() == root.path.lowercased()
+        guard let root = locations.root(containing: path),
+            root.kind == .prompting || root.kind == .guarded,
+            FolderPath.normalised(path).lowercased() == root.matchKey
         else { return }
         let changed: Bool
         if error == nil {
@@ -75,12 +78,10 @@ nonisolated struct PrivacyPolicy: Sendable {
             changed = false
         }
         if changed {
-            for handler in changeHandlers { handler() }
+            for handler in changeHandlers.values { handler() }
         }
     }
 
-    /// The granted roots of `kind` only (Apply enters prompting roots the user opened, but never
-    /// a guarded one from outside it).
     func grantedRoots(ofKind kind: ProtectedLocations.Kind) -> Set<String> {
         grantedRoots.filter { locations.root(containing: $0)?.kind == kind }
     }

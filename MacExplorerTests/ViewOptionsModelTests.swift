@@ -446,7 +446,7 @@ struct PathTests {
         #expect(FolderPath.normalised("/") == "/")
         #expect(FolderPath.normalised("//") == "/")
         #expect(FolderPath.normalised("/System/Volumes/Data/Users/x") == "/Users/x")
-        #expect(FolderPath.normalised("/System/Volumes/Data") == "/")
+        #expect(FolderPath.normalised("/System/Volumes/Data") == "/System/Volumes/Data")
         #expect(FolderPath.normalised("/System/Volumes/DataX/a") == "/System/Volumes/DataX/a")
         #expect(FolderPath.normalised("/private/tmp/é b/") == "/private/tmp/é b")
 
@@ -497,8 +497,10 @@ struct PathTests {
         #expect(root("/Users/x/Pictures/Photos Library.photoslibrary/x")?.path == "/Users/x/Pictures/Photos Library.photoslibrary")
         #expect(root("/Volumes/Disk/Old.photoslibrary")?.kind == .silent)
 
-        #expect(root("/Users/x/Library/Caches")?.path == "/Users/x/Library")
-        #expect(root("/Users/x/Library/Caches")?.kind == .guarded)
+        #expect(root("/Users/x/Library/Caches")?.path == "/Users/x/Library/Caches")
+        #expect(root("/Users/x/Library/Caches")?.kind == .appData)
+        #expect(root("/Users/x/Library/Fonts")?.path == "/Users/x/Library")
+        #expect(root("/Users/x/Library/Fonts")?.kind == .guarded)
         #expect(root("/Users/x/Library")?.kind == .guarded)
         #expect(root("/private/var/folders/ab/cd")?.path == "/private/var/folders")
         #expect(root("/private/var/folders/ab/cd")?.kind == .guarded)
@@ -514,7 +516,7 @@ struct PathTests {
     @Test func protectedRootsAreNamedAsFinderNamesThem() {
         // A fake home's folders take the names the real home's have, without reading anything.
         let locations = ProtectedLocations(home: "/private/tmp/fake-home")
-        #expect(locations.root(containing: "/private/tmp/fake-home/Library/Caches")?.displayName == String(localized: "Library"))
+        #expect(locations.root(containing: "/private/tmp/fake-home/Library/Fonts")?.displayName == String(localized: "Library"))
         #expect(locations.root(containing: "/private/tmp/fake-home/Desktop")?.displayName == String(localized: "Desktop"))
         #expect(locations.root(containing: "/private/tmp/fake-home/Library/Containers/com.a/x")?.displayName == "com.a")
         #expect(locations.root(containing: "/private/tmp/fake-home/Library/Mail")?.displayName == "Mail")
@@ -556,7 +558,7 @@ struct SorterTests {
         #expect(names(.dateCreated, ascending: true) == ["b", "c", "a", "dir"])
         #expect(names(.dateAdded, ascending: false) == ["dir", "b", "a", "c"])
 
-        func path(_ name: String) -> String { entries.first { $0.name == name }!.path }
+        func path(_ name: String) -> [UInt8] { SortValues.key(entries.first { $0.name == name }!.path) }
         var values = SortValues()
         values.lastOpened = [path("a"): base, path("c"): base.addingTimeInterval(-50)]
         values.versions = [path("a"): "1.10", path("b"): "1.9", path("dir"): "2"]
@@ -572,7 +574,7 @@ struct SorterTests {
         #expect(names(.size, ascending: false) == ["a", "b", "c", "dir"])
         // Keyed by path, not by name: a value for another folder's "dir" does not apply.
         var elsewhere = SortValues()
-        elsewhere.folderSizes = ["/elsewhere/dir": 10]
+        elsewhere.folderSizes = [SortValues.key("/elsewhere/dir"): 10]
         #expect(names(.size, ascending: false, elsewhere) == ["a", "b", "c", "dir"])
 
         let background = await FileSorter.sortedInBackground(entries, by: .version, ascending: false, values: values)

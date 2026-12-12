@@ -1,10 +1,12 @@
 import AppKit
 
-/// The browser window's toolbar. For now: Back/Forward, the layout switcher and the preview
-/// toggle; the rest of Finder's palette comes later.
+/// Browser window toolbar: Back/Forward, layout switcher, Open in Terminal, Copy Path, and
+/// Preview toggle, all fully customizable via Customize Toolbar….
 final class BrowserToolbar: NSObject, NSToolbarDelegate {
     static let navigation = NSToolbarItem.Identifier("mx.navigation")
     static let layout = NSToolbarItem.Identifier("mx.layout")
+    static let terminal = NSToolbarItem.Identifier("mx.terminal")
+    static let copyPath = NSToolbarItem.Identifier("mx.copypath")
     static let preview = NSToolbarItem.Identifier("mx.preview")
 
     let toolbar = NSToolbar(identifier: "BrowserToolbar")
@@ -31,19 +33,34 @@ final class BrowserToolbar: NSObject, NSToolbarDelegate {
         refresh()
     }
 
-    /// Which layout segment is selected (0 thumbnails, 1 list); scripts check it.
     var selectedLayoutSegment: Int { layoutGroup?.selectedIndex ?? -1 }
-
-    /// What the Back and Forward buttons show (the group does not validate itself).
     var isBackEnabled: Bool { navigationGroup?.subitems.first?.isEnabled ?? canGoBack }
     var isForwardEnabled: Bool { navigationGroup?.subitems.last?.isEnabled ?? canGoForward }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.sidebarTrackingSeparator, Self.navigation, .flexibleSpace, Self.layout, Self.preview]
+        [
+            .sidebarTrackingSeparator,
+            Self.navigation,
+            .flexibleSpace,
+            Self.layout,
+            .space,
+            Self.terminal,
+            Self.copyPath,
+            Self.preview,
+        ]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.navigation, Self.layout, Self.preview, .space, .flexibleSpace, .sidebarTrackingSeparator]
+        [
+            Self.navigation,
+            Self.layout,
+            Self.terminal,
+            Self.copyPath,
+            Self.preview,
+            .space,
+            .flexibleSpace,
+            .sidebarTrackingSeparator,
+        ]
     }
 
     func toolbar(
@@ -66,6 +83,7 @@ final class BrowserToolbar: NSObject, NSToolbarDelegate {
             if flag { navigationGroup = group }
             refresh()
             return group
+
         case Self.layout:
             let group = NSToolbarItemGroup(
                 itemIdentifier: identifier,
@@ -80,6 +98,27 @@ final class BrowserToolbar: NSObject, NSToolbarDelegate {
             if flag { layoutGroup = group }
             refresh()
             return group
+
+        case Self.terminal:
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.image = symbol("terminal")
+            item.label = String(localized: "Open in Terminal")
+            item.paletteLabel = item.label
+            item.toolTip = String(localized: "Open the current folder in your default terminal")
+            item.action = #selector(BrowserWindowController.openInTerminal(_:))
+            item.isBordered = true
+            return item
+
+        case Self.copyPath:
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.image = symbol("doc.on.clipboard")
+            item.label = String(localized: "Copy Path")
+            item.paletteLabel = item.label
+            item.toolTip = String(localized: "Copy the current folder or selected item path to the clipboard")
+            item.action = #selector(BrowserWindowController.copyPathToClipboard(_:))
+            item.isBordered = true
+            return item
+
         case Self.preview:
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.image = symbol("sidebar.right")
@@ -89,9 +128,16 @@ final class BrowserToolbar: NSObject, NSToolbarDelegate {
             item.action = #selector(BrowserWindowController.togglePreviewPane(_:))
             item.isBordered = true
             return item
+
         default:
             return nil
         }
+    }
+
+    func toolbarDidRemoveItem(_ notification: Notification) {
+        guard let item = notification.userInfo?["item"] as? NSToolbarItem else { return }
+        if item.itemIdentifier == Self.navigation { navigationGroup = nil }
+        if item.itemIdentifier == Self.layout { layoutGroup = nil }
     }
 
     @objc private func navigationClicked(_ sender: NSToolbarItemGroup) {
@@ -115,7 +161,7 @@ final class BrowserToolbar: NSObject, NSToolbarDelegate {
     }
 }
 
-/// Back and Forward, remembering what was selected in each folder.
+/// Back and Forward navigation history remembering per-folder selection.
 struct NavigationHistory {
     struct Entry {
         var url: URL
@@ -147,13 +193,6 @@ struct NavigationHistory {
         return target
     }
 
-    /// Forgets the folder Back would show (it no longer exists).
-    mutating func dropBack() {
-        _ = back.popLast()
-    }
-
-    /// Forgets the folder Forward would show (it no longer exists).
-    mutating func dropForward() {
-        _ = forward.popLast()
-    }
+    mutating func dropBack() { _ = back.popLast() }
+    mutating func dropForward() { _ = forward.popLast() }
 }

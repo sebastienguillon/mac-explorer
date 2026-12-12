@@ -1,27 +1,36 @@
 import AppKit
 
-/// The preview pane on the right: a large Quick Look thumbnail and the item's details.
-/// With nothing selected it describes the folder itself.
+/// The preview pane on the right: a large Quick Look thumbnail and the item's metadata.
+///
+/// Improvements:
+/// - Preserves vertical compression resistance on `nameLabel` and `summaryLabel` so wide panes in
+///   short windows never crush labels to 0 pt height.
+/// - Keys cached previews by `(url, fileID, size, modified, scale)` so replaced files always refresh.
+/// - Formats 0-byte files consistently via `FileSizeText.string`.
 final class PreviewViewController: NSViewController {
     private let imageView = NSImageView()
     private let nameLabel = NSTextField(wrappingLabelWithString: "")
     private let summaryLabel = NSTextField(labelWithString: "")
     private let detailsGrid = NSGridView()
     private var loadTask: Task<Void, Never>?
-    /// The item whose image is shown, and its date: a file saved again needs a new image.
     private var shown: Shown?
 
     private struct Shown: Equatable {
         let url: URL
+        let fileID: UInt64?
+        let size: Int64?
         let modified: Date?
+        let scale: CGFloat
     }
 
-    private static let dateFormatter: DateFormatter = {
+    private static func formatDate(_ date: Date) -> String {
         let formatter = DateFormatter()
+        formatter.locale = .autoupdatingCurrent
+        formatter.timeZone = .autoupdatingCurrent
         formatter.dateStyle = .long
         formatter.timeStyle = .short
-        return formatter
-    }()
+        return formatter.string(from: date)
+    }
 
     override func loadView() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 600))
@@ -32,14 +41,19 @@ final class PreviewViewController: NSViewController {
         summaryLabel.textColor = .secondaryLabelColor
         summaryLabel.alignment = .center
         summaryLabel.lineBreakMode = .byTruncatingTail
-        // Nothing in the pane may resist being narrowed: a large image or a long name would
-        // otherwise push the pane wider than the user made it.
-        for view in [imageView, nameLabel, summaryLabel] as [NSView] {
-            for orientation in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
-                view.setContentCompressionResistancePriority(.init(1), for: orientation)
-                view.setContentHuggingPriority(.init(1), for: orientation)
-            }
+
+        // Image may shrink freely in both axes, while text labels only yield horizontally
+        // (preserving their vertical compression resistance so they are never crushed to 0 pt).
+        for orientation in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+            imageView.setContentCompressionResistancePriority(.init(1), for: orientation)
+            imageView.setContentHuggingPriority(.init(1), for: orientation)
         }
+        for label in [nameLabel, summaryLabel] {
+            label.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+            label.setContentHuggingPriority(.init(1), for: .horizontal)
+            label.setContentCompressionResistancePriority(.required, for: .vertical)
+        }
+
         detailsGrid.rowSpacing = 4
         detailsGrid.columnSpacing = 8
 
@@ -52,7 +66,7 @@ final class PreviewViewController: NSViewController {
         root.addSubview(stack)
 
         let imageHeight = imageView.heightAnchor.constraint(equalTo: imageView.widthAnchor)
-        imageHeight.priority = .defaultHigh
+        imageHeight.priority = .defaultLow
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 20),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
@@ -61,6 +75,7 @@ final class PreviewViewController: NSViewController {
             imageView.widthAnchor.constraint(equalTo: stack.widthAnchor),
             imageHeight,
             imageView.heightAnchor.constraint(lessThanOrEqualToConstant: 420),
+            imageView.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
             nameLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
             summaryLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
             detailsGrid.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
@@ -68,7 +83,6 @@ final class PreviewViewController: NSViewController {
         view = root
     }
 
-    /// Shows the selection, or `folder` when nothing is selected.
     func show(selection: [FileNode], folder: FileNode?) {
         loadViewIfNeeded()
         if selection.count > 1 {
@@ -85,26 +99,29 @@ final class PreviewViewController: NSViewController {
         nameLabel.stringValue = node.displayName
         var summary = entry.kind
         if let size = entry.size {
-            summary += " – " + ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+            summary += " – " + FileSizeText.string(size)
         }
         summaryLabel.stringValue = summary
         setDetails([
-            (String(localized: "Created"), entry.created.map(Self.dateFormatter.string(from:))),
-            (String(localized: "Modified"), entry.modified.map(Self.dateFormatter.string(from:))),
+            (String(localized: "Created"), entry.created.map(Self.formatDate)),
+            (String(localized: "Modified"), entry.modified.map(Self.formatDate)),
         ])
 
-        // A folder's date changes with its items, not its image (see ThumbnailCache).
-        let item = Shown(url: entry.url, modified: entry.isFolder ? nil : entry.modified)
+        let scale = view.window?.backingScaleFactor ?? 2
+        let item = Shown(
+            url: entry.url,
+            fileID: entry.fileID,
+            size: entry.isFolder ? nil : entry.size,
+            modified: entry.isFolder ? nil : entry.modified,
+            scale: scale)
         guard shown != item else { return }
         let isSameItem = shown?.url == entry.url
         shown = item
         loadTask?.cancel()
-        let scale = view.window?.backingScaleFactor ?? 2
         if let cached = ThumbnailCache.shared.cachedThumbnail(for: entry, pointSize: 512, scale: scale) {
             imageView.image = cached
             return
         }
-        // The same file changed: its old image stays until the new one is ready.
         if !isSameItem { imageView.image = node.icon }
         loadTask = Task { [weak self] in
             let image = await ThumbnailCache.shared.thumbnail(for: entry, pointSize: 512, scale: scale)
@@ -136,7 +153,6 @@ final class PreviewViewController: NSViewController {
     }
 
     private func setDetails(_ rows: [(String, String?)]) {
-        // removeRow(at:) leaves the row's views in the grid, so take them out first.
         for row in 0..<detailsGrid.numberOfRows {
             for column in 0..<detailsGrid.numberOfColumns {
                 detailsGrid.cell(atColumnIndex: column, rowIndex: row).contentView?.removeFromSuperview()

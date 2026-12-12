@@ -334,7 +334,7 @@ struct ItemAttributeStoreTests {
 
     @Test func protectedRowIsNeverRead() async throws {
         let home = root + "/home"
-        for folder in ["Documents", "Desktop", "dev", "Library/Containers/c", "Library/Caches"] {
+        for folder in ["Documents", "Desktop", "dev", "Library/Containers/c", "Library/Caches", "Library/Fonts"] {
             try FileManager.default.createDirectory(atPath: home + "/" + folder, withIntermediateDirectories: true)
         }
         FileManager.default.createFile(atPath: home + "/Documents/d.txt", contents: nil)
@@ -355,11 +355,12 @@ struct ItemAttributeStoreTests {
         #expect(spy.paths.contains(home + "/dev"))
         #expect(spy.paths.contains(home + "/notes.txt"))
 
-        // Library's window: Containers is a protected row (other apps' data), Caches is not.
+        // Library's window: Containers and Caches are protected app-data rows, Fonts is not.
         let libraryRows = try await listing(home + "/Library")
         await store.load(libraryRows, wanted: all, context: home + "/Library", qos: .userInitiated)
         #expect(!spy.paths.contains(home + "/Library/Containers"))
-        #expect(spy.paths.contains(home + "/Library/Caches"))
+        #expect(!spy.paths.contains(home + "/Library/Caches"))
+        #expect(spy.paths.contains(home + "/Library/Fonts"))
         // Inside Containers, each container is a protected row of its own.
         let containerRows = try await listing(home + "/Library/Containers")
         await store.load(containerRows, wanted: all, context: home + "/Library/Containers", qos: .userInitiated)

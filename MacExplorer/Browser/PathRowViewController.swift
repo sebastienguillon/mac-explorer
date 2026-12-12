@@ -1,13 +1,12 @@
 import AppKit
 
-/// The editable path, full width under the toolbar. Return goes there; Escape gives up.
+/// Editable path bar spanning the top of the content area. Return navigates; Escape reverts.
 final class PathRowViewController: NSSplitViewItemAccessoryViewController, NSTextFieldDelegate {
     var onSubmit: ((String) -> Void)?
     var onCancel: (() -> Void)?
 
     let field: NSTextField = PathField(string: "")
 
-    /// The window's folder. Typing is never overwritten while the field is being edited.
     var path = "" {
         didSet {
             if field.currentEditor() == nil { field.stringValue = path }
@@ -19,8 +18,6 @@ final class PathRowViewController: NSSplitViewItemAccessoryViewController, NSTex
         field.isEditable = true
         field.isSelectable = true
         field.bezelStyle = .roundedBezel
-        // At rest a long path loses its start, so the folder shown stays visible. (A scrollable
-        // cell would clip the end instead: the two settings exclude each other.)
         field.lineBreakMode = .byTruncatingHead
         field.usesSingleLineMode = true
         field.placeholderString = String(localized: "Path")
@@ -38,7 +35,6 @@ final class PathRowViewController: NSSplitViewItemAccessoryViewController, NSTex
         view = host
     }
 
-    /// Go > Go to Folder… (⇧⌘G): edit the path with all of it selected.
     func focus() {
         loadViewIfNeeded()
         view.window?.makeFirstResponder(field)
@@ -47,7 +43,7 @@ final class PathRowViewController: NSSplitViewItemAccessoryViewController, NSTex
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
-        case #selector(NSResponder.insertNewline(_:)):
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
             onSubmit?(field.stringValue)
             return true
         case #selector(NSResponder.cancelOperation(_:)):
@@ -61,27 +57,18 @@ final class PathRowViewController: NSSplitViewItemAccessoryViewController, NSTex
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {
-        // Leaving the field without Return keeps the window where it is.
         field.stringValue = path
     }
 }
 
-/// ⌘↑ and ⌘↓ are also Go menu shortcuts, and the menu sees key equivalents before the text
-/// does (even a disabled item takes the key). While the path is edited they move the caret,
-/// as in any text field.
+/// Ensures ⌘↑ and ⌘↓ move the caret while editing the path rather than triggering Go shortcuts.
 private final class PathField: NSTextField {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if let editor = currentEditor(), window?.firstResponder === editor, Self.movesCaret(event) {
-            editor.keyDown(with: event)
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-
-    private static func movesCaret(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            .subtracting([.numericPad, .function, .shift])
-        guard modifiers == .command, let key = event.charactersIgnoringModifiers else { return false }
-        return key == MainMenu.upArrow || key == MainMenu.downArrow
+        guard currentEditor() != nil,
+            event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+            event.charactersIgnoringModifiers == MainMenu.upArrow || event.charactersIgnoringModifiers == MainMenu.downArrow
+        else { return super.performKeyEquivalent(with: event) }
+        currentEditor()?.keyDown(with: event)
+        return true
     }
 }

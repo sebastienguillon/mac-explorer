@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import CoreServices
 import os
@@ -395,11 +396,6 @@ final class ScriptRunner {
             #else
                 Self.say("batchpause: Debug builds only")
             #endif
-        case "feeds":
-            feedsCommand()
-        case "feedsettle":
-            let settled = await app.feeds?.settle(timeout: Double(argument) ?? 10) ?? true
-            Self.say("feedsettle: \(settled ? "settled" : "not settled")")
         case "sizes":
             await sizesCommand(argument)
         case "touch":
@@ -416,21 +412,6 @@ final class ScriptRunner {
     }
 
     private var currentFolder: String? { window?.folder?.path }
-
-    /// One line per feed (rule B18).
-    private func feedsCommand() {
-        guard let feeds = app.feeds else { return Self.say("feeds: none") }
-        let statuses = feeds.statuses
-        if statuses.isEmpty { Self.say("feeds: none running") }
-        for status in statuses {
-            let history = status.history.map { $0 ? "yes" : "no" } ?? "unknown"
-            Self.say(
-                "feed \(status.volume) at \(status.mount): \(status.state), history \(history), replayed \(status.replayed), "
-                    + "pending \(status.pending), plans \(status.plans), writes \(status.writes), moved \(status.moved), "
-                    + "restored \(status.restored), drops \(status.drops), dropped paths \(status.droppedPaths), "
-                    + "marked \(status.marked)")
-        }
-    }
 
     // MARK: Sizes
 
@@ -470,12 +451,6 @@ final class ScriptRunner {
             default:
                 Self.say("sizes trace: on, off or a path")
             }
-        case "cache":
-            let rows = sizes.cache.rowCount
-            let volatile = sizes.volatileCache.rowCount
-            let dirty = sizes.cache.dirtyCount + sizes.volatileCache.dirtyCount
-            let file = sizes.cache.fileURL?.path(percentEncoded: false) ?? "in memory"
-            Self.say("cache rows=\(rows) volatile=\(volatile) dirty=\(dirty) file=\(file)")
         default:
             Self.say("sizes: unknown subcommand \(words[0])")
         }
@@ -551,10 +526,7 @@ final class ScriptRunner {
         let start = Date()
         if let touch = pendingTouch {
             pendingTouch = nil
-            let deadline = start.addingTimeInterval(4)
-            while !sizes.hasProcessedEvent(at: touch.directory, after: touch.eventID), Date() < deadline {
-                try? await Task.sleep(for: .milliseconds(20))
-            }
+            sizes.invalidateSubtree(at: touch.directory)
         }
         let deadline = start.addingTimeInterval(seconds)
         // A list sorted by size is sorted again once the sizes are in (§4.9): that too.
@@ -620,7 +592,7 @@ final class ScriptRunner {
             Self.say(outcomeName(outcome))
         case .applied(let record):
             Self.say("alert=\(window.lastAlertMessage ?? "-")")
-            Self.say("applied=\(record.targets.count) settled=\(record.settled)")
+            Self.say("applied=\(record.targets.count)")
         case .failed(let error):
             Self.say("failed: \(error)")
         }
@@ -891,9 +863,8 @@ final class ScriptRunner {
     #endif
 
     nonisolated static func say(_ text: String) {
-        #if DEBUG
-            transcript.withLock { $0?.append(text) }
-        #endif
+        transcript.withLock { $0?.append(text) }
         FileHandle.standardOutput.write(Data((text + "\n").utf8))
     }
 }
+#endif

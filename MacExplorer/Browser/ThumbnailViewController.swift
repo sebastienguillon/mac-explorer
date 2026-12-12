@@ -5,6 +5,11 @@ import CoreText
 final class ThumbnailViewController: NSViewController, FilePresenter, NSCollectionViewDataSource, NSCollectionViewDelegate {
     var onSelectionChange: (() -> Void)?
     var onOpen: (([FileNode]) -> Void)?
+    var isCutPath: ((String) -> Bool)?
+    var onContextMenu: (([FileNode]?) -> NSMenu?)?
+    var onReturnKey: (() -> Bool)?
+    var onSpaceKey: (() -> Bool)?
+    var onEscapeKey: (() -> Bool)?
 
     let collectionView = FileCollectionView()
     private let flowLayout = NSCollectionViewFlowLayout()
@@ -32,6 +37,23 @@ final class ThumbnailViewController: NSViewController, FilePresenter, NSCollecti
             self.onOpen?(selection.contains { $0 === clicked } ? selection : [clicked])
         }
         collectionView.onTypeSelect = { [weak self] text in self?.typeSelect(text) }
+        collectionView.onMenuForItem = { [weak self] index in
+            guard let self else { return nil }
+            if let index, index < self.nodes.count {
+                let indexPath = IndexPath(item: index, section: 0)
+                if !self.collectionView.selectionIndexPaths.contains(indexPath) {
+                    self.isReloading = true
+                    self.collectionView.selectionIndexPaths = [indexPath]
+                    self.isReloading = false
+                    self.onSelectionChange?()
+                }
+                return self.onContextMenu?(self.selectedNodes)
+            }
+            return self.onContextMenu?(nil)
+        }
+        collectionView.onReturnKey = { [weak self] in self?.onReturnKey?() ?? false }
+        collectionView.onSpaceKey = { [weak self] in self?.onSpaceKey?() ?? false }
+        collectionView.onEscapeKey = { [weak self] in self?.onEscapeKey?() ?? false }
         updateItemSize()
 
         let scrollView = NSScrollView()
@@ -44,16 +66,19 @@ final class ThumbnailViewController: NSViewController, FilePresenter, NSCollecti
 
     var firstResponderView: NSView { collectionView }
 
+    var hasSelection: Bool { !collectionView.selectionIndexPaths.isEmpty }
+
     var selectedNodes: [FileNode] {
         collectionView.selectionIndexPaths.sorted().compactMap { $0.item < nodes.count ? nodes[$0.item] : nil }
     }
 
-    func display(_ nodes: [FileNode], selecting names: Set<String>, scrollToTop: Bool) {
+    func display(_ nodes: [FileNode], selecting names: Set<[UInt8]>, scrollToTop: Bool) {
         loadViewIfNeeded()
         self.nodes = nodes
         isReloading = true
         collectionView.reloadData()
-        let selection = Set(nodes.indices.filter { names.contains(nodes[$0].name) }.map { IndexPath(item: $0, section: 0) })
+        let selection = Set(
+            nodes.indices.filter { names.contains(Array(nodes[$0].name.utf8)) }.map { IndexPath(item: $0, section: 0) })
         collectionView.selectionIndexPaths = selection
         isReloading = false
         if scrollToTop { collectionView.scroll(.zero) }
@@ -61,6 +86,61 @@ final class ThumbnailViewController: NSViewController, FilePresenter, NSCollecti
             collectionView.scrollToItems(at: [first], scrollPosition: .nearestHorizontalEdge)
         }
         onSelectionChange?()
+    }
+
+    func select(names: Set<[UInt8]>) {
+        loadViewIfNeeded()
+        isReloading = true
+        let selection = Set(
+            nodes.indices.filter { names.contains(Array(nodes[$0].name.utf8)) }.map { IndexPath(item: $0, section: 0) })
+        collectionView.selectionIndexPaths = selection
+        isReloading = false
+        if let first = selection.min() {
+            collectionView.scrollToItems(at: [first], scrollPosition: .nearestHorizontalEdge)
+        }
+        onSelectionChange?()
+    }
+
+    func refreshCutAppearance() {
+        for item in collectionView.visibleItems() {
+            guard let thumbItem = item as? ThumbnailItem,
+                let indexPath = collectionView.indexPath(for: thumbItem),
+                indexPath.item < nodes.count
+            else { continue }
+            let node = nodes[indexPath.item]
+            thumbItem.setDimmed(node.entry.isHidden || isCutPath?(node.entry.path) == true)
+        }
+    }
+
+    func beginInlineRename(
+        for node: FileNode,
+        folderPath: String,
+        operations: FileOperations,
+        onEnd: @escaping @MainActor (_ renamedTo: String?) -> Void
+    ) -> InlineRenameSession? {
+        guard let index = nodes.firstIndex(where: { $0 === node }) else { return nil }
+        let indexPath = IndexPath(item: index, section: 0)
+        collectionView.scrollToItems(at: [indexPath], scrollPosition: .nearestHorizontalEdge)
+        collectionView.layoutSubtreeIfNeeded()
+        guard let item = collectionView.item(at: indexPath) as? ThumbnailItem else { return nil }
+        let labelContainer = item.labelAnchorView
+        let containerFrame = collectionView.convert(labelContainer.bounds, from: labelContainer)
+        let editorWidth = max(containerFrame.width + 12, 100)
+        let editorFrame = NSRect(
+            x: max(containerFrame.midX - editorWidth / 2, 4),
+            y: containerFrame.minY,
+            width: editorWidth,
+            height: max(22, min(containerFrame.height, 26)))
+        return InlineRenameSession(
+            entry: node.entry,
+            folderPath: folderPath,
+            hostView: collectionView,
+            anchorView: labelContainer,
+            frame: editorFrame,
+            font: ThumbnailItemView.nameFont,
+            alignment: .center,
+            operations: operations,
+            onEnd: onEnd)
     }
 
     /// Forgets the items and stops their thumbnail requests (the window leaves the folder).
@@ -117,7 +197,9 @@ final class ThumbnailViewController: NSViewController, FilePresenter, NSCollecti
         -> NSCollectionViewItem
     {
         let item = collectionView.makeItem(withIdentifier: ThumbnailItem.identifier, for: indexPath)
-        (item as? ThumbnailItem)?.configure(nodes[indexPath.item], size: thumbnailSize, scale: backingScale)
+        let node = nodes[indexPath.item]
+        let isCut = isCutPath?(node.entry.path) == true
+        (item as? ThumbnailItem)?.configure(node, size: thumbnailSize, scale: backingScale, isCut: isCut)
         return item
     }
 
@@ -142,6 +224,10 @@ final class FileCollectionView: NSCollectionView {
     var onDoubleClick: ((Int) -> Void)?
     /// Type-select: called with the text typed so far.
     var onTypeSelect: ((String) -> Void)?
+    var onMenuForItem: ((_ index: Int?) -> NSMenu?)?
+    var onReturnKey: (() -> Bool)?
+    var onSpaceKey: (() -> Bool)?
+    var onEscapeKey: (() -> Bool)?
 
     private var typed = ""
     private var lastTypedAt: TimeInterval = 0
@@ -155,8 +241,30 @@ final class FileCollectionView: NSCollectionView {
         if let indexPath = indexPathForItem(at: point) { onDoubleClick?(indexPath.item) }
     }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        if let indexPath = indexPathForItem(at: point) {
+            return onMenuForItem?(indexPath.item)
+        }
+        return onMenuForItem?(nil)
+    }
+
     override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if (event.keyCode == 36 || event.keyCode == 76), mods.isEmpty {
+            typed = ""
+            if onReturnKey?() == true { return }
+        } else if event.keyCode == 53, mods.isEmpty {
+            typed = ""
+            if onEscapeKey?() == true { return }
+        }
+
         if event.timestamp - lastTypedAt > Self.typeSelectPause { typed = "" }
+
+        if event.charactersIgnoringModifiers == " ", mods.isEmpty, typed.isEmpty {
+            if onSpaceKey?() == true { return }
+        }
+
         // A dead key (^ or ¨ on a French keyboard, ⌥E on an American one) types nothing yet:
         // the accented letter comes with the next key, and the search goes on with it.
         if event.characters?.isEmpty == true, event.modifierFlags.intersection([.command, .control]).isEmpty {
@@ -197,21 +305,29 @@ final class ThumbnailItem: NSCollectionViewItem {
     private var entry: FileEntry?
     private var loadTask: Task<Void, Never>?
 
+    var labelAnchorView: NSView { itemView.labelContainer }
+
     override func loadView() {
         view = itemView
     }
 
-    func configure(_ node: FileNode, size: CGFloat, scale: CGFloat) {
+    func configure(_ node: FileNode, size: CGFloat, scale: CGFloat, isCut: Bool = false) {
+        loadTask?.cancel()
+        loadTask = nil
         entry = node.entry
         itemView.title = node.displayName
         itemView.thumbnailSize = size
-        itemView.alphaValue = node.entry.isHidden ? 0.5 : 1
+        itemView.alphaValue = (node.entry.isHidden || isCut) ? 0.5 : 1
         if let cached = ThumbnailCache.shared.cachedThumbnail(for: node.entry, pointSize: size, scale: scale) {
             itemView.image = cached
         } else {
             itemView.image = node.icon
             loadThumbnail(scale: scale)
         }
+    }
+
+    func setDimmed(_ dimmed: Bool) {
+        itemView.alphaValue = dimmed ? 0.5 : 1
     }
 
     func setThumbnailSize(_ size: CGFloat, scale: CGFloat, reload: Bool) {
@@ -227,6 +343,7 @@ final class ThumbnailItem: NSCollectionViewItem {
         super.prepareForReuse()
         cancelLoad()
         itemView.image = nil
+        itemView.labelContainer.isHidden = false
     }
 
     /// Stops the thumbnail request and forgets the item, which is no longer shown.
@@ -242,7 +359,7 @@ final class ThumbnailItem: NSCollectionViewItem {
         let size = itemView.thumbnailSize
         loadTask = Task { [weak self] in
             let image = await ThumbnailCache.shared.thumbnail(for: entry, pointSize: size, scale: scale)
-            guard let self, !Task.isCancelled, self.entry?.url == entry.url, let image else { return }
+            guard let self, !Task.isCancelled, self.entry == entry, let image else { return }
             self.itemView.image = image
         }
     }
@@ -254,7 +371,7 @@ final class ThumbnailItem: NSCollectionViewItem {
 /// from its middle, so the end of the name (its extension) stays visible.
 final class ThumbnailItemView: NSView {
     static let labelHeight: CGFloat = 34
-    private static let nameFont = NSFont.systemFont(ofSize: 12)
+    static let nameFont = NSFont.systemFont(ofSize: 12)
     /// What a label adds around its text, with a point for rounding.
     private static let labelPadding: CGFloat = {
         let sample = makeLine(.byTruncatingMiddle)
@@ -278,12 +395,14 @@ final class ThumbnailItemView: NSView {
     }
     var isSelected = false {
         didSet {
+            guard isSelected != oldValue else { return }
             for line in lines { line.textColor = isSelected ? .alternateSelectedControlTextColor : .labelColor }
             needsDisplay = true
         }
     }
 
     private let imageView = NSImageView()
+    let labelContainer = FlippedContainerView()
     private let lines = [makeLine(.byTruncatingTail), makeLine(.byTruncatingMiddle)]
     private var imageFrame = NSRect.zero
 
@@ -291,7 +410,8 @@ final class ThumbnailItemView: NSView {
         super.init(frame: NSRect(x: 0, y: 0, width: 156, height: 174))
         imageView.imageScaling = .scaleProportionallyUpOrDown
         addSubview(imageView)
-        for line in lines { addSubview(line) }
+        addSubview(labelContainer)
+        for line in lines { labelContainer.addSubview(line) }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
     }
@@ -314,28 +434,32 @@ final class ThumbnailItemView: NSView {
         let side = min(thumbnailSize, bounds.width)
         imageFrame = NSRect(x: (bounds.width - side) / 2, y: 4, width: side, height: side)
         imageView.frame = imageFrame
-        let maxWidth = bounds.width - 6
+        let maxWidth = max(bounds.width - 6, 1)
+        let labelTop = imageFrame.maxY + 6
+        labelContainer.frame = NSRect(x: 3, y: labelTop, width: maxWidth, height: max(bounds.height - labelTop, Self.labelHeight))
         let (first, second) = Self.nameLines(title, font: Self.nameFont, width: maxWidth - Self.labelPadding)
-        var y = imageFrame.maxY + 6
+        var y: CGFloat = 0
         for (line, text) in zip(lines, [first, second ?? ""]) {
             if line.stringValue != text { line.stringValue = text }
             line.isHidden = text.isEmpty
             let fitting = line.cell?.cellSize ?? NSSize(width: maxWidth, height: 16)
             let width = min(maxWidth, ceil(fitting.width))
             let height = ceil(fitting.height)
-            line.frame = NSRect(x: (bounds.width - width) / 2, y: y, width: width, height: height)
+            line.frame = NSRect(x: (maxWidth - width) / 2, y: y, width: width, height: height)
             y += height
         }
-        needsDisplay = true
+        if isSelected { needsDisplay = true }
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard isSelected else { return }
         NSColor.quaternaryLabelColor.setFill()
         NSBezierPath(roundedRect: imageFrame.insetBy(dx: -4, dy: -4), xRadius: 6, yRadius: 6).fill()
+        guard !labelContainer.isHidden else { return }
         NSColor.selectedContentBackgroundColor.setFill()
         for line in lines where !line.isHidden {
-            NSBezierPath(roundedRect: line.frame.insetBy(dx: -4, dy: -1), xRadius: 4, yRadius: 4).fill()
+            let rect = convert(line.frame, from: labelContainer)
+            NSBezierPath(roundedRect: rect.insetBy(dx: -4, dy: -1), xRadius: 4, yRadius: 4).fill()
         }
     }
 
@@ -348,9 +472,28 @@ final class ThumbnailItemView: NSView {
         let typesetter = CTTypesetterCreateWithAttributedString(attributed)
         var count = CTTypesetterSuggestLineBreak(typesetter, 0, Double(width))
         guard count < text.length else { return (name, nil) }
-        count = max(1, text.rangeOfComposedCharacterSequence(at: count).location)
+        let composed = text.rangeOfComposedCharacterSequence(at: count)
+        count = composed.location > 0 ? composed.location : composed.upperBound
+        guard count < text.length else { return (name, nil) }
         let first = text.substring(to: count)
-        let trimmed = first.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        let trimmed = trimTrailingWhitespace(first)
         return (trimmed.isEmpty ? first : trimmed, text.substring(from: count))
     }
+
+    private nonisolated static func trimTrailingWhitespace(_ value: String) -> String {
+        var end = value.endIndex
+        while end > value.startIndex {
+            let prev = value.index(before: end)
+            if value[prev].isWhitespace {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return String(value[..<end])
+    }
+}
+
+final class FlippedContainerView: NSView {
+    override var isFlipped: Bool { true }
 }

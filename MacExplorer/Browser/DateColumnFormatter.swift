@@ -40,6 +40,7 @@ final class DateColumnFormatter {
     var useRelativeDates: Bool
     private var formatters: [Tier: (absolute: DateFormatter, relative: DateFormatter)] = [:]
     private var timeOnly = DateFormatter()
+    private var calendar = Calendar.autoupdatingCurrent
     /// The widest sample of each tier, measured once per font.
     private var sampleWidths: [CGFloat: [Tier: CGFloat]] = [:]
 
@@ -49,15 +50,20 @@ final class DateColumnFormatter {
         rebuild()
     }
 
-    /// Formatters keep the patterns of the locale they were made with: called when the user
-    /// changes the system's language or region.
+    /// Formatters keep the patterns of the locale and time zone they were made with: called when
+    /// the user changes the system's language, region, or time zone.
     func rebuild() {
+        var cal = Calendar.autoupdatingCurrent
+        cal.locale = locale
+        cal.timeZone = .autoupdatingCurrent
+        calendar = cal
         formatters = [:]
         for tier in Tier.allCases {
             formatters[tier] = (make(tier, relative: false), make(tier, relative: true))
         }
         let time = DateFormatter()
         time.locale = locale
+        time.timeZone = .autoupdatingCurrent
         time.dateStyle = .none
         time.timeStyle = .short
         timeOnly = time
@@ -67,6 +73,7 @@ final class DateColumnFormatter {
     private func make(_ tier: Tier, relative: Bool) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = locale
+        formatter.timeZone = .autoupdatingCurrent
         formatter.dateStyle = tier.styles.date
         formatter.timeStyle = tier.styles.time
         formatter.doesRelativeDateFormatting = relative
@@ -81,7 +88,7 @@ final class DateColumnFormatter {
         guard let pair = formatters[tier] else { return "--" }
         if useRelativeDates {
             // Finder's narrowest format shows only the time for today ("09:47").
-            if tier == .shortDate, Calendar.current.isDateInToday(date) { return timeOnly.string(from: date) }
+            if tier == .shortDate, calendar.isDateInToday(date) { return timeOnly.string(from: date) }
             return pair.relative.string(from: date)
         }
         return pair.absolute.string(from: date)
@@ -100,8 +107,6 @@ final class DateColumnFormatter {
 
     private func sampleWidths(for font: NSFont) -> [Tier: CGFloat] {
         if let known = sampleWidths[font.pointSize] { return known }
-        var calendar = Calendar.current
-        calendar.locale = locale
         let sample =
             calendar.date(from: DateComponents(year: 2026, month: 9, day: 28, hour: 23, minute: 58)) ?? Date()
         var widths: [Tier: CGFloat] = [:]

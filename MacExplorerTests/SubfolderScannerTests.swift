@@ -116,7 +116,8 @@ struct SubfolderScannerTests {
     @Test func scannerUsesSessionGrants() throws {
         try scratch.makeFolder("home/a")
         try scratch.makeFolder("home/Documents/d/e")
-        try scratch.makeFolder("home/Library/Caches/k")
+        try scratch.makeFolder("home/Library/Fonts/k")
+        try scratch.makeFolder("home/Library/Caches/app")
         let grants = PrivacyGrants(locations: ProtectedLocations(home: home))
         grants.recordListing(of: home + "/Documents", error: nil)
         grants.recordListing(of: home + "/Library", error: nil)
@@ -126,10 +127,10 @@ struct SubfolderScannerTests {
         #expect(relativeTargets(scan, under: source) == ["Documents", "Documents/d", "Documents/d/e", "a"])
         #expect(scan.skipped.map(\.path) == [home + "/Library"])
 
-        // Inside Library, Library's subfolders are the user's to change.
+        // Inside Library, non-app-data subfolders (Fonts) are scanned, while app-data dirs (Caches) are skipped.
         let (inside, library) = try self.scan("home/Library", includeHidden: false)
-        #expect(relativeTargets(inside, under: library) == ["Caches", "Caches/k"])
-        #expect(inside.skipped.isEmpty)
+        #expect(relativeTargets(inside, under: library) == ["Fonts", "Fonts/k"])
+        #expect(inside.skipped.map(\.path) == [home + "/Library/Caches"])
 
         // A permission error on the root forgets it.
         grants.recordListing(of: home + "/Documents", error: NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM)))

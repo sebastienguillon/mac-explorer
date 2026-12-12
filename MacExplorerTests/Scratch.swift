@@ -30,8 +30,13 @@ final class Scratch {
         return url
     }
 
-    func makeFile(_ relative: String, bytes: Int) throws {
-        try Data(count: bytes).write(to: root.appendingPathComponent(relative))
+    @discardableResult
+    func makeFile(_ relative: String, bytes: Int) throws -> URL {
+        let target = root.appendingPathComponent(relative)
+        try FileManager.default.createDirectory(
+            at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(count: bytes).write(to: target)
+        return target
     }
 
     func identity(_ relative: String) throws -> FolderIdentity {
@@ -56,4 +61,14 @@ final class Scratch {
             try FileManager.default.setAttributes([.creationDate: earlier], ofItemAtPath: folder.path)
         }
     }
+}
+
+@MainActor
+func eventually(within seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+    let deadline = Date().addingTimeInterval(seconds)
+    while Date() < deadline {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return condition()
 }

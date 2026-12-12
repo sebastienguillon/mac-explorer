@@ -76,6 +76,7 @@ final class ViewOptionsPanelController: NSWindowController, NSWindowDelegate {
 
     isolated deinit {
         if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
+        NotificationCenter.default.removeObserver(self)
     }
 
     // MARK: Showing
@@ -110,7 +111,14 @@ final class ViewOptionsPanelController: NSWindowController, NSWindowDelegate {
         stopWatching()
     }
 
-    private func stopWatching() { stopWatchingModifiers() }
+    func windowDidResignKey(_ notification: Notification) {
+        updateDefaultsButtons(option: false)
+    }
+
+    private func stopWatching() {
+        stopWatchingModifiers()
+        updateDefaultsButtons(option: false)
+    }
 
     /// ⌘Z in the panel undoes in the window it shows.
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
@@ -144,6 +152,13 @@ final class ViewOptionsPanelController: NSWindowController, NSWindowDelegate {
         for name in [FolderSettingsStore.defaultsDidChangeNotification, AppPreferences.showHiddenFilesDidChange] {
             center.addObserver(self, selector: #selector(refreshForNotification(_:)), name: name, object: nil)
         }
+        center.addObserver(
+            self, selector: #selector(appDidResignActive(_:)), name: NSApplication.didResignActiveNotification,
+            object: nil)
+    }
+
+    @objc private func appDidResignActive(_ notification: Notification) {
+        updateDefaultsButtons(option: false)
     }
 
     /// The target window showed another folder, layout, or state (finding or applying).

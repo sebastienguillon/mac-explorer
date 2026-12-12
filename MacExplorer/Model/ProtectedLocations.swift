@@ -1,23 +1,17 @@
 import Foundation
 
-/// The places macOS guards with privacy prompts or Full Disk Access, as plain path strings.
-///
-/// Background work (folder sizes, Apply to Subfolders, attribute reads) asks this table before
-/// it opens anything, so it never makes macOS ask the user for access the user did not ask
-/// for. Pure string logic: nothing here reads the disk, because looking inside a protected
-/// folder (even for its display name) is what triggers the prompt.
-///
-/// The table needs a review at each macOS release.
+/// Locations macOS guards with TCC privacy prompts or Full Disk Access, matched purely by path
+/// string so background work (folder sizes, Apply to Subfolders, metadata reads) never opens a
+/// protected folder behind the user's back.
 nonisolated struct ProtectedLocations: Sendable {
     nonisolated enum Kind: Sendable {
-        /// macOS asks the user (Desktop, Documents, Downloads, iCloud Drive, cloud providers).
+        /// macOS asks the user once per location (Desktop, Documents, Downloads, cloud providers).
         case prompting
-        /// Other apps' containers: macOS asks once per app.
+        /// Other apps' containers or per-app data under ~/Library: macOS asks per app.
         case appData
-        /// Full Disk Access class: reading fails with EPERM, without a prompt.
+        /// Full Disk Access class: reading fails with EPERM without prompting.
         case silent
-        /// Not protected itself, but holding every app-data and Full Disk Access class, and new
-        /// ones arrive with nearly every macOS release: entered only after the user opens it.
+        /// Broad system/user container directories entered only when the user explicitly browses them.
         case guarded
     }
 
@@ -25,20 +19,17 @@ nonisolated struct ProtectedLocations: Sendable {
         let path: String
         let kind: Kind
         let displayName: String
+
+        /// Lowercased normalised key used for case-insensitive matching across APFS/HFS+.
+        var matchKey: String { FolderPath.normalised(path).lowercased() }
     }
 
-    /// The places in the table, their components lowercased (paths compare case-insensitively:
-    /// matching too much only skips more).
     private let fixed: [(components: [String], root: Root)]
-    /// Folders each of whose children is a root of its own (one prompt per cloud provider,
-    /// one per app container).
     private let parents: [(components: [String], path: String, kind: Kind)]
-    /// Lowercased prefixes outside which no root lies, for a quick answer on most paths.
     private let prefixes: [String]
 
     private static let photosLibrarySuffix = ".photoslibrary"
 
-    /// The table for the user whose home folder is `home` (scripted runs pass a fake one).
     static let current = ProtectedLocations(home: AppEnvironment.protectedHome())
 
     init(home: String) {
@@ -54,40 +45,64 @@ nonisolated struct ProtectedLocations: Sendable {
         for relative in ["Desktop", "Documents", "Downloads", "Library/Mobile Documents", "Library/CloudStorage"] {
             roots.append(root(inHome(relative), .prompting))
         }
-        let containerFolders = ["Library/Containers", "Library/Group Containers", "Library/Daemon Containers"]
-        for relative in containerFolders {
+
+        // Per-app data directories protected by App Data TCC on modern macOS.
+        let appDataParents = [
+            "Library/Containers",
+            "Library/Group Containers",
+            "Library/Daemon Containers",
+            "Library/Application Support",
+            "Library/Caches",
+            "Library/HTTPStorages",
+            "Library/Saved Application State",
+            "Library/WebKit",
+        ]
+        for relative in appDataParents {
             roots.append(root(inHome(relative), .appData))
         }
+        roots.append(root(inHome("Library/Preferences"), .appData))
+
         let silentInLibrary = [
-            "Mail", "Messages", "Safari", "Cookies", "HomeKit", "Suggestions", "IdentityServices", "Biome",
-            "Metadata/CoreSpotlight", "PersonalizationPortrait", "Calendars", "Reminders",
+            "Accounts", "Assistant", "Biome", "Calendars", "Cookies", "CoreKnowledge", "DoNotDisturb",
+            "HomeKit", "IdentityServices", "IntelligencePlatform", "Mail", "Messages",
+            "Metadata/CoreSpotlight", "PersonalizationPortrait", "Reminders", "Safari",
+            "ScreenTime", "StatusKit", "Suggestions", "Weather",
         ]
         for relative in silentInLibrary {
             roots.append(root(inHome("Library/" + relative), .silent))
         }
         let silentInApplicationSupport = [
-            "AddressBook", "CallHistoryDB", "com.apple.TCC", "Knowledge", "com.apple.sharedfilelist", "FileProvider",
-            "MobileSync",
+            "AddressBook", "CallHistoryDB", "CloudDocs", "FaceTime", "FileProvider",
+            "Knowledge", "MobileSync", "com.apple.TCC", "com.apple.sharedfilelist",
         ]
         for relative in silentInApplicationSupport {
             roots.append(root(inHome("Library/Application Support/" + relative), .silent))
         }
+
         roots.append(root(inHome(".Trash"), .silent))
         roots.append(root("/Library/Application Support/com.apple.TCC", .silent))
         roots.append(root(inHome("Library"), .guarded))
-        roots.append(root("/private/var/folders", .guarded))
-        fixed = roots.map { (Self.lowercasedComponents($0.path), $0) }
+        let varFolders = root("/private/var/folders", .guarded)
+        roots.append(varFolders)
+
+        var fixedEntries = roots.map { (Self.lowercasedComponents($0.path), $0) }
+        // `/var` is a symlink to `/private/var`: map `/var/folders` to the exact same canonical root.
+        fixedEntries.append((["var", "folders"], varFolders))
+        fixed = fixedEntries
 
         let parentFolders =
-            [(inHome("Library/CloudStorage"), Kind.prompting)] + containerFolders.map { (inHome($0), Kind.appData) }
+            [(inHome("Library/CloudStorage"), Kind.prompting)] + appDataParents.map { (inHome($0), Kind.appData) }
         parents = parentFolders.map { (Self.lowercasedComponents($0.0), $0.0, $0.1) }
 
-        prefixes = [home.lowercased(), "/private/var/folders", "/library/application support/com.apple.tcc"]
+        prefixes = [
+            home.lowercased(),
+            "/private/var/folders",
+            "/var/folders",
+            "/library/application support/com.apple.tcc",
+        ]
     }
 
-    /// The protected place that is `path` or holds it, the most specific one (a container
-    /// rather than `~/Library`), or nil. `path` is normalised first, so firmlinked and Data
-    /// volume paths, doubled slashes and a trailing slash all match.
+    /// The most specific protected root that is `path` or contains it, or nil.
     func root(containing path: String) -> Root? {
         let normal = FolderPath.normalised(path)
         let lowered = normal.lowercased()
@@ -111,12 +126,10 @@ nonisolated struct ProtectedLocations: Sendable {
         }
         for parent in parents
         where loweredComponents.count > parent.components.count && loweredComponents.starts(with: parent.components) {
-            let child = FolderPath.child(parent.path, String(components[parent.components.count]))
-            consider(
-                Root(path: child, kind: parent.kind, displayName: String(components[parent.components.count])),
-                depth: parent.components.count + 1)
+            let childName = String(components[parent.components.count])
+            let child = FolderPath.child(parent.path, childName)
+            consider(Root(path: child, kind: parent.kind, displayName: childName), depth: parent.components.count + 1)
         }
-        // A Photos library anywhere is the package itself.
         if let index = loweredComponents.lastIndex(where: { $0.hasSuffix(Self.photosLibrarySuffix) }) {
             let package = "/" + components[...index].joined(separator: "/")
             consider(Root(path: package, kind: .silent, displayName: String(components[index])), depth: index + 1)
@@ -124,10 +137,6 @@ nonisolated struct ProtectedLocations: Sendable {
         return best
     }
 
-    /// The places of the table strictly inside `path`: for `~/Library`, the app-data, Full Disk
-    /// Access and cloud places it holds. Pure string logic, case-insensitive like
-    /// `root(containing:)`. (Each app's container is a place of its own too, but only once a
-    /// path names it: those are not listed.)
     func roots(inside path: String) -> [Root] {
         let components = Self.lowercasedComponents(FolderPath.normalised(path))
         return fixed.filter { $0.components.count > components.count && $0.components.starts(with: components) }
@@ -138,9 +147,6 @@ nonisolated struct ProtectedLocations: Sendable {
         path.split(separator: "/", omittingEmptySubsequences: true).map { $0.lowercased() }
     }
 
-    /// Finder's name for the folder ("Bibliothèque" for Library in French) from our own table,
-    /// which never looks inside the folder. A fake home's folders take the names of the real
-    /// home's, so scripted runs read as the app would.
     private static func displayName(of path: String, home: String, realHome: String) -> String {
         if let name = DisplayNames.name(forPath: path) { return name }
         if FolderPath.isAtOrInside(path, home), path != home {

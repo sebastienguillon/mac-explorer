@@ -1,36 +1,55 @@
 import Foundation
 
-/// Reads folder contents off the main thread.
+/// Reads folder contents off both the main thread and Swift's cooperative pool (so slow or
+/// unreachable network volumes never starve Swift concurrency).
 nonisolated enum FolderLoader {
-    /// All items of `folder`, hidden ones included (the views filter them).
-    @concurrent
+    private static let queue = DispatchQueue(
+        label: "com.sebastienguillon.MacExplorer.loader", qos: .userInitiated, attributes: .concurrent)
+
+    /// Lists all items of `folder`, including hidden files (the UI filters them).
     static func load(_ folder: URL) async throws -> [FileEntry] {
-        let urls = try FileManager.default.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: FileEntry.resourceKeys, options: [])
-        let keys = Set(FileEntry.resourceKeys)
-        var entries: [FileEntry] = []
-        entries.reserveCapacity(urls.count)
-        var kinds: [String: String] = [:]
-        for (index, url) in urls.enumerated() {
-            if index % 512 == 0 { try Task.checkCancellation() }
-            entries.append(FileEntry(url: url, values: try? url.resourceValues(forKeys: keys), kinds: &kinds))
+        let cancel = CancelFlag()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async {
+                    do {
+                        if cancel.isSet { throw CancellationError() }
+                        let urls = try FileManager.default.contentsOfDirectory(
+                            at: folder, includingPropertiesForKeys: FileEntry.resourceKeys, options: [])
+                        let keys = Set(FileEntry.resourceKeys)
+                        var entries: [FileEntry] = []
+                        entries.reserveCapacity(urls.count)
+                        var kinds: [String: String] = [:]
+                        for (index, url) in urls.enumerated() {
+                            if index & 255 == 0, cancel.isSet { throw CancellationError() }
+                            entries.append(FileEntry(url: url, values: try? url.resourceValues(forKeys: keys), kinds: &kinds))
+                        }
+                        if cancel.isSet { throw CancellationError() }
+                        continuation.resume(returning: entries)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            cancel.set()
         }
-        return entries
     }
 }
 
-/// Values a sort may need that a listing does not carry, keyed by `FileEntry.path`: they
-/// arrive later (Date Last Opened, Version, Comments) or are computed (folder sizes).
+/// Values a sort may need that a listing does not carry (Date Last Opened, Version, Comments,
+/// or computed folder sizes), keyed by exact path UTF-8 bytes so NFC/NFD names never collide.
 nonisolated struct SortValues: Sendable {
-    var lastOpened: [String: Date] = [:]
-    var versions: [String: String] = [:]
-    var comments: [String: String] = [:]
-    /// Only the rows that are sized; the others sort as unknown, like their "--" cells.
-    var folderSizes: [String: Int64] = [:]
+    var lastOpened: [[UInt8]: Date] = [:]
+    var versions: [[UInt8]: String] = [:]
+    var comments: [[UInt8]: String] = [:]
+    var folderSizes: [[UInt8]: Int64] = [:]
+
+    static func key(_ path: String) -> [UInt8] { Array(path.utf8) }
 }
 
-/// Finder's orderings. Ties are broken by name, then by the name on disk, so the order is
-/// total and stable across reloads.
+/// Finder-style orderings with a strict total tie-breaker by raw UTF-8 disk-name bytes so
+/// canonically equivalent NFC/NFD names still have a reload-stable order.
 nonisolated enum FileSorter {
     static func sorted(
         _ entries: [FileEntry], by key: SortKey, ascending: Bool, values: SortValues = SortValues()
@@ -42,7 +61,7 @@ nonisolated enum FileSorter {
             }
             let byName = a.displayName.localizedStandardCompare(b.displayName)
             if byName != .orderedSame { return byName == .orderedAscending }
-            return a.name < b.name
+            return a.name.utf8.lexicographicallyPrecedes(b.name.utf8)
         }
     }
 
@@ -59,15 +78,14 @@ nonisolated enum FileSorter {
         case .dateModified: compareOptional(a.modified, b.modified)
         case .dateCreated: compareOptional(a.created, b.created)
         case .dateAdded: compareOptional(a.added, b.added)
-        case .dateLastOpened: compareOptional(values.lastOpened[a.path], values.lastOpened[b.path])
-        case .size: compareOptional(a.size ?? values.folderSizes[a.path], b.size ?? values.folderSizes[b.path])
+        case .dateLastOpened: compareOptional(values.lastOpened[SortValues.key(a.path)], values.lastOpened[SortValues.key(b.path)])
+        case .size: compareOptional(a.size ?? values.folderSizes[SortValues.key(a.path)], b.size ?? values.folderSizes[SortValues.key(b.path)])
         case .kind: a.kind.localizedStandardCompare(b.kind)
-        case .version: compareOptionalText(values.versions[a.path], values.versions[b.path])
-        case .comments: compareOptionalText(values.comments[a.path], values.comments[b.path])
+        case .version: compareOptionalText(values.versions[SortValues.key(a.path)], values.versions[SortValues.key(b.path)])
+        case .comments: compareOptionalText(values.comments[SortValues.key(a.path)], values.comments[SortValues.key(b.path)])
         }
     }
 
-    /// Missing values (a folder's size) sort below every real value.
     private static func compareOptional<T: Comparable>(_ a: T?, _ b: T?) -> ComparisonResult {
         switch (a, b) {
         case (nil, nil): .orderedSame
@@ -77,7 +95,6 @@ nonisolated enum FileSorter {
         }
     }
 
-    /// Text as Finder compares it ("1.10" after "1.9"); missing text below every value.
     private static func compareOptionalText(_ a: String?, _ b: String?) -> ComparisonResult {
         switch (a, b) {
         case (nil, nil): .orderedSame

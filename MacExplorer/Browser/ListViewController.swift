@@ -18,6 +18,11 @@ import AppKit
 final class ListViewController: NSViewController, FilePresenter, NSOutlineViewDataSource, NSOutlineViewDelegate {
     var onSelectionChange: (() -> Void)?
     var onOpen: (([FileNode]) -> Void)?
+    var isCutPath: ((String) -> Bool)?
+    var onContextMenu: (([FileNode]?) -> NSMenu?)?
+    var onReturnKey: (() -> Bool)?
+    var onSpaceKey: (() -> Bool)?
+    var onEscapeKey: (() -> Bool)?
     /// The user clicked a column header.
     var onSortChange: ((SortKey, Bool) -> Void)?
     /// The user showed or hid columns in the header menu.
@@ -37,7 +42,7 @@ final class ListViewController: NSViewController, FilePresenter, NSOutlineViewDa
     /// a resize settles.
     var onVisibleRowsChange: ((Range<Int>) -> Void)?
 
-    let outlineView = NSOutlineView()
+    let outlineView = FileOutlineView()
     private let scrollView = NSScrollView()
     private let headerView = ListHeaderView(frame: NSRect(x: 0, y: 0, width: 0, height: 28))
     private var nodes: [FileNode] = []
@@ -117,6 +122,7 @@ final class ListViewController: NSViewController, FilePresenter, NSOutlineViewDa
 
     isolated deinit {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        NotificationCenter.default.removeObserver(self)
     }
 
     override func loadView() {
@@ -155,6 +161,16 @@ final class ListViewController: NSViewController, FilePresenter, NSOutlineViewDa
         outlineView.delegate = self
         outlineView.target = self
         outlineView.doubleAction = #selector(doubleClicked(_:))
+        outlineView.onMenuForRow = { [weak self] row in
+            guard let self else { return nil }
+            if row >= 0, row < self.nodes.count {
+                return self.onContextMenu?(self.selectedNodes)
+            }
+            return self.onContextMenu?(nil)
+        }
+        outlineView.onReturnKey = { [weak self] in self?.onReturnKey?() ?? false }
+        outlineView.onSpaceKey = { [weak self] in self?.onSpaceKey?() ?? false }
+        outlineView.onEscapeKey = { [weak self] in self?.onEscapeKey?() ?? false }
 
         scrollView.documentView = outlineView
         scrollView.hasVerticalScroller = true
@@ -179,11 +195,13 @@ final class ListViewController: NSViewController, FilePresenter, NSOutlineViewDa
 
     var firstResponderView: NSView { outlineView }
 
+    var hasSelection: Bool { !outlineView.selectedRowIndexes.isEmpty }
+
     var selectedNodes: [FileNode] {
         outlineView.selectedRowIndexes.compactMap { $0 < nodes.count ? nodes[$0] : nil }
     }
 
-    func display(_ nodes: [FileNode], selecting names: Set<String>, scrollToTop: Bool) {
+    func display(_ nodes: [FileNode], selecting names: Set<[UInt8]>, scrollToTop: Bool) {
         loadViewIfNeeded()
         let anchor = keepsScrollAnchorOnNextDisplay && !scrollToTop ? scrollAnchor() : nil
         keepsScrollAnchorOnNextDisplay = false
@@ -194,7 +212,7 @@ final class ListViewController: NSViewController, FilePresenter, NSOutlineViewDa
         isScrollingInCode = true
         isReloading = true
         outlineView.reloadData()
-        let rows = IndexSet(nodes.indices.filter { names.contains(nodes[$0].name) })
+        let rows = IndexSet(nodes.indices.filter { names.contains(Array(nodes[$0].name.utf8)) })
         outlineView.selectRowIndexes(rows, byExtendingSelection: false)
         isReloading = false
 
@@ -204,6 +222,67 @@ final class ListViewController: NSViewController, FilePresenter, NSOutlineViewDa
         isScrollingInCode = false
         reportVisibleRows()
         onSelectionChange?()
+    }
+
+    func select(names: Set<[UInt8]>) {
+        loadViewIfNeeded()
+        isScrollingInCode = true
+        isReloading = true
+        let rows = IndexSet(nodes.indices.filter { names.contains(Array(nodes[$0].name.utf8)) })
+        outlineView.selectRowIndexes(rows, byExtendingSelection: false)
+        isReloading = false
+        if let first = rows.first { outlineView.scrollRowToVisible(first) }
+        isScrollingInCode = false
+        onSelectionChange?()
+    }
+
+    func refreshCutAppearance() {
+        let count = min(outlineView.numberOfRows, nodes.count)
+        let columnCount = outlineView.numberOfColumns
+        for row in 0..<count {
+            guard outlineView.rowView(atRow: row, makeIfNecessary: false) != nil else { continue }
+            let node = nodes[row]
+            let dimmed = node.entry.isHidden || isCutPath?(node.entry.path) == true
+            let alpha: CGFloat = dimmed ? 0.5 : 1
+            for col in 0..<columnCount {
+                if let cell = outlineView.view(atColumn: col, row: row, makeIfNecessary: false) {
+                    cell.alphaValue = alpha
+                }
+            }
+        }
+    }
+
+    func beginInlineRename(
+        for node: FileNode,
+        folderPath: String,
+        operations: FileOperations,
+        onEnd: @escaping @MainActor (_ renamedTo: String?) -> Void
+    ) -> InlineRenameSession? {
+        guard let row = row(of: node) else { return nil }
+        let nameCol = outlineView.column(withIdentifier: ListColumn.name.identifier)
+        guard nameCol >= 0 else { return nil }
+        outlineView.scrollRowToVisible(row)
+        outlineView.layoutSubtreeIfNeeded()
+        guard let cell = outlineView.view(atColumn: nameCol, row: row, makeIfNecessary: true) as? NSTableCellView,
+            let label = cell.textField
+        else { return nil }
+        let labelFrame = outlineView.convert(label.bounds, from: label)
+        let editorHeight = max(labelFrame.height + 4, 20)
+        let editorFrame = NSRect(
+            x: max(labelFrame.minX - 3, 0),
+            y: labelFrame.midY - editorHeight / 2,
+            width: max(labelFrame.width + 6, 80),
+            height: editorHeight)
+        return InlineRenameSession(
+            entry: node.entry,
+            folderPath: folderPath,
+            hostView: outlineView,
+            anchorView: label,
+            frame: editorFrame,
+            font: cellFont,
+            alignment: .natural,
+            operations: operations,
+            onEnd: onEnd)
     }
 
     /// The row that stays in place on screen through a re-sort, at its offset from the top of
@@ -861,7 +940,8 @@ final class ListViewController: NSViewController, FilePresenter, NSOutlineViewDa
         // laid out again.
         if let field = cell.textField, field.font != cellFont { field.font = cellFont }
         if cell.toolTip != content.toolTip { cell.toolTip = content.toolTip }
-        cell.alphaValue = node.entry.isHidden ? 0.5 : 1
+        let isCut = isCutPath?(node.entry.path) == true
+        cell.alphaValue = (node.entry.isHidden || isCut) ? 0.5 : 1
         return cell
     }
 
@@ -942,18 +1022,20 @@ final class ListViewController: NSViewController, FilePresenter, NSOutlineViewDa
     /// listing is not read again, and the other rows are formatted when they are shown.
     private func observeDateChanges() {
         let center = NotificationCenter.default
-        let refreshes: [Notification.Name] = [.NSCalendarDayChanged, .NSSystemTimeZoneDidChange, .NSSystemClockDidChange]
+        let refreshes: [Notification.Name] = [.NSCalendarDayChanged, .NSSystemClockDidChange]
         for name in refreshes {
             observers.append(
                 center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.refreshDateCells() }
                 })
         }
-        observers.append(
-            center.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: .main) {
-                [weak self] _ in
-                MainActor.assumeIsolated { self?.localeDidChange() }
-            })
+        let rebuilds: [Notification.Name] = [.NSSystemTimeZoneDidChange, NSLocale.currentLocaleDidChangeNotification]
+        for name in rebuilds {
+            observers.append(
+                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.localeDidChange() }
+                })
+        }
     }
 
     private func refreshDateCells() {
@@ -1116,6 +1198,37 @@ extension ListViewController {
         while NSApp.nextEvent(
             matching: [.leftMouseDragged, .leftMouseUp], until: Date(), inMode: .default, dequeue: true) != nil
         {}
+    }
+}
+
+final class FileOutlineView: NSOutlineView {
+    var onMenuForRow: ((_ row: Int) -> NSMenu?)?
+    var onReturnKey: (() -> Bool)?
+    var onSpaceKey: (() -> Bool)?
+    var onEscapeKey: (() -> Bool)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: point)
+        if row >= 0 {
+            if !selectedRowIndexes.contains(row) {
+                selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            }
+            return onMenuForRow?(row)
+        }
+        return onMenuForRow?(-1)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if (event.keyCode == 36 || event.keyCode == 76), mods.isEmpty {
+            if onReturnKey?() == true { return }
+        } else if event.keyCode == 53, mods.isEmpty {
+            if onEscapeKey?() == true { return }
+        } else if event.charactersIgnoringModifiers == " ", mods.isEmpty {
+            if onSpaceKey?() == true { return }
+        }
+        super.keyDown(with: event)
     }
 }
 

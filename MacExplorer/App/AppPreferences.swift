@@ -1,29 +1,49 @@
 import Foundation
 
-/// App-wide preferences, as opposed to per-folder view settings (`FolderSettingsStore`).
+/// App-wide user preferences (distinct from per-folder view settings in `FolderSettingsStore`).
 final class AppPreferences {
     static let showHiddenFilesDidChange = Notification.Name("MXShowHiddenFilesDidChange")
+    static let defaultTerminalDidChange = Notification.Name("MXDefaultTerminalDidChange")
 
     private static let showHiddenFilesKey = "ShowHiddenFiles"
+    private static let defaultTerminalPathKey = "DefaultTerminalPath"
 
-    /// Scripted runs keep changes in memory so they never touch the user's preferences file.
+    private let defaults: UserDefaults
     private var volatileShowHiddenFiles: Bool?
+    private var volatileTerminalPath: String??
 
-    init() {
-        // Until the user toggles it here, follow Finder's own Show Hidden Files choice.
-        UserDefaults.standard.register(defaults: [Self.showHiddenFilesKey: Self.finderShowsHiddenFiles()])
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        defaults.register(defaults: [Self.showHiddenFilesKey: Self.finderShowsHiddenFiles()])
     }
 
-    /// Like Finder's ⇧⌘. this is one choice for the whole app, not a per-folder setting.
     var showHiddenFiles: Bool {
-        get { volatileShowHiddenFiles ?? UserDefaults.standard.bool(forKey: Self.showHiddenFilesKey) }
+        get { volatileShowHiddenFiles ?? defaults.bool(forKey: Self.showHiddenFilesKey) }
         set {
             if AppEnvironment.isScripted {
                 volatileShowHiddenFiles = newValue
             } else {
-                UserDefaults.standard.set(newValue, forKey: Self.showHiddenFilesKey)
+                defaults.set(newValue, forKey: Self.showHiddenFilesKey)
             }
             NotificationCenter.default.post(name: Self.showHiddenFilesDidChange, object: self)
+        }
+    }
+
+    /// Filesystem path to the user's chosen Terminal `.app` bundle, or nil to use macOS Terminal.app.
+    var defaultTerminalPath: String? {
+        get {
+            if let volatileTerminalPath { return volatileTerminalPath }
+            return defaults.string(forKey: Self.defaultTerminalPathKey)
+        }
+        set {
+            if AppEnvironment.isScripted {
+                volatileTerminalPath = .some(newValue)
+            } else if let newValue, !newValue.isEmpty {
+                defaults.set(newValue, forKey: Self.defaultTerminalPathKey)
+            } else {
+                defaults.removeObject(forKey: Self.defaultTerminalPathKey)
+            }
+            NotificationCenter.default.post(name: Self.defaultTerminalDidChange, object: self)
         }
     }
 

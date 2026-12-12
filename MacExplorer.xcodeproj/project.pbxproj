@@ -258,10 +258,16 @@
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Mac Explorer";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				INFOPLIST_KEY_NSDesktopFolderUsageDescription = "Mac Explorer needs access to your Desktop folder to browse and manage its files.";
+				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "Mac Explorer needs access to your Documents folder to browse and manage its files.";
+				INFOPLIST_KEY_NSDownloadsFolderUsageDescription = "Mac Explorer needs access to your Downloads folder to browse and manage its files.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSNetworkVolumesUsageDescription = "Mac Explorer needs access to network volumes to browse and manage their files.";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				INFOPLIST_KEY_NSRemovableVolumesUsageDescription = "Mac Explorer needs access to removable volumes to browse and manage their files.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -281,7 +287,9 @@
 		E00000000000000000006004 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "MacExplorer/MacExplorer-Release.entitlements";
 				CODE_SIGN_IDENTITY = "Local Code Signing";
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
@@ -289,10 +297,16 @@
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Mac Explorer";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				INFOPLIST_KEY_NSDesktopFolderUsageDescription = "Mac Explorer needs access to your Desktop folder to browse and manage its files.";
+				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "Mac Explorer needs access to your Documents folder to browse and manage its files.";
+				INFOPLIST_KEY_NSDownloadsFolderUsageDescription = "Mac Explorer needs access to your Downloads folder to browse and manage its files.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSNetworkVolumesUsageDescription = "Mac Explorer needs access to network volumes to browse and manage their files.";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				INFOPLIST_KEY_NSRemovableVolumesUsageDescription = "Mac Explorer needs access to removable volumes to browse and manage their files.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

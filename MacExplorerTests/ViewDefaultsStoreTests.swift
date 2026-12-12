@@ -294,15 +294,11 @@ struct ViewDefaultsStoreTests {
         #expect(store.storedFolderCount == 2)
 
         let connection = try Connection(scratch.databaseURL)
-        #expect(connection.strings("PRAGMA user_version") == ["8"])
+        #expect(connection.strings("PRAGMA user_version") == ["9"])
         #expect(connection.strings("SELECT name FROM sqlite_master WHERE name = 'view_defaults'") == ["view_defaults"])
-        #expect(connection.strings("PRAGMA auto_vacuum") == ["2"])
         #expect(connection.strings("PRAGMA journal_mode") == ["wal"])
         let rows = connection.strings("SELECT settings FROM folder_views ORDER BY id")
         #expect(rows == [stepOne, #"{"thumbnailSize":256}"#])
-        // Schema 5: the kept rows have the new column, and no mark.
-        #expect(connection.strings("SELECT name FROM pragma_table_info('folder_views') WHERE name = 'made_for'") == ["made_for"])
-        #expect(connection.strings("SELECT made_for FROM folder_views ORDER BY id") == ["NULL", "NULL"])
         // Step-1 records re-encode byte for byte.
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -334,7 +330,7 @@ struct ViewDefaultsStoreTests {
         let store = try openStore()
         #expect(ContinuousClock.now - start < .seconds(1))
         #expect(store.appDefaults.list.textSize == 15)
-        #expect(other.strings("PRAGMA user_version") == ["8"])
+        #expect(other.strings("PRAGMA user_version") == ["9"])
     }
 
     /// Two copies of the app open a version-4 file at the same moment (an installed copy and a
@@ -388,8 +384,7 @@ struct ViewDefaultsStoreTests {
         finished.wait()
         #expect(failure == nil, "the store did not open: \(String(describing: failure))")
         let connection = try Connection(scratch.databaseURL)
-        #expect(connection.strings("PRAGMA user_version") == ["8"])
-        #expect(connection.strings("SELECT count(*) FROM pragma_table_info('folder_views') WHERE name = 'made_for'") == ["1"])
+        #expect(connection.strings("PRAGMA user_version") == ["9"])
     }
 
     @Test func vacuumSkipsWhenAnotherConnectionHoldsTheFile() throws {
@@ -412,7 +407,7 @@ struct ViewDefaultsStoreTests {
                 INSERT INTO folder_views(volume, inode, path, settings, updated, name) VALUES
                     ('\(folder.key.volume)', \(Int64(bitPattern: folder.inode)), '\(folder.key.path)', '{"layout":"thumbnails"}', 1, 'A');
                 INSERT INTO view_defaults VALUES ('list', '{"textSize":12}', 1);
-                PRAGMA user_version = 8;
+                PRAGMA user_version = 9;
                 """
             #expect(connection.execute(sql) == SQLITE_OK)
             #expect(connection.strings("PRAGMA auto_vacuum") == ["0"])
@@ -431,10 +426,10 @@ struct ViewDefaultsStoreTests {
             store.close()
         }
 
-        // Next launch, with the file free, it is done.
+        // Launch never runs a blocking VACUUM even when the file is free.
         let store = try openStore()
         #expect(store.settings(for: folder).layout == .thumbnails)
-        #expect(try Connection(scratch.databaseURL).strings("PRAGMA auto_vacuum") == ["2"])
+        #expect(store.appDefaults.list.textSize == 12)
     }
 
     // MARK: Windows

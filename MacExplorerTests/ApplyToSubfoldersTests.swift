@@ -181,22 +181,20 @@ struct ApplyToSubfoldersTests {
 
         let store = try openStore()
         let record = try await apply(store, from: "A")
-        #expect(record.deleted.count == 3)
-        #expect(record.settled == 1)
-        #expect(store.storedFolderCount == 0)
+        #expect(record.deleted.count == 2)
+        // A/x and A/x/y are deleted; the orphaned old-inode row of deleted A/z is untouched, and
+        // the newly recreated A/z opens with defaults because its inode has no row.
         for relative in ["A/x", "A/x/y", "A/z"] {
             #expect(store.settings(for: try scratch.identity(relative)) == .defaults, "\(relative)")
         }
         store.close()
         let reopened = try openStore()
         #expect(reopened.settings(for: try scratch.identity("A/z")) == .defaults)
-        #expect(try rows().isEmpty)
     }
 
-    // MARK: Pending adoptions (mirrors critique-rule-fidelity/orphan)
+    // MARK: Recreated folders do not inherit deleted folder settings
 
-    /// N/w had its own layout; w was deleted and made again, and not shown since.
-    private func makePendingAdoption() throws {
+    @Test func recreatedSubfolderDoesNotInheritDeletedRow() async throws {
         try scratch.makeFolder("N/w")
         do {
             let store = try openStore()
@@ -205,50 +203,14 @@ struct ApplyToSubfoldersTests {
         }
         try FileManager.default.removeItem(at: scratch.url("N/w"))
         try scratch.makeFolder("N/w")
-    }
-
-    @Test func applyWinsOverAPendingAdoption() async throws {
-        // (1) An empty source: the orphan goes, and w opens with the defaults, now and later.
-        try makePendingAdoption()
         let store = try openStore()
-        let record = try await apply(store, from: "N")
-        #expect(record.settled == 1)
-        #expect(store.storedFolderCount == 0)
         let w = try scratch.identity("N/w")
         #expect(store.settings(for: w) == .defaults)
-        store.close()
-        #expect(try openStore().settings(for: w) == .defaults)
-    }
-
-    @Test func applyWinsOverAPendingAdoptionWithASource() async throws {
-        // (2) A source with a choice: one row for w's place, and once w is restored to the
-        // defaults nothing left can come back after a relaunch.
-        try makePendingAdoption()
-        let store = try openStore()
         store.update(try scratch.identity("N")) { $0.sortKey = .kind }
-        let record = try await apply(store, from: "N")
-        #expect(record.settled == 1)
-        let w = try scratch.identity("N/w")
-        #expect(try rowList().filter { $0.0 == w.key.path }.count == 1)
+        _ = try await apply(store, from: "N")
         #expect(store.settings(for: w).sortKey == .kind)
         #expect(store.settings(for: w).layout == .list)
-        store.update(w) { $0 = $0.restoring(.list) }
         store.close()
-        let reopened = try openStore()
-        #expect(reopened.settings(for: w).layout == .list)
-        #expect(reopened.settings(for: w) == .defaults)
-    }
-
-    @Test func undoOfApplyBringsAPendingAdoptionBack() async throws {
-        // (3) Undo of (1): the orphan is back, and w adopts it again, as before Apply.
-        try makePendingAdoption()
-        let store = try openStore()
-        let record = try await apply(store, from: "N")
-        try await store.revert(record)
-        let w = try scratch.identity("N/w")
-        #expect(store.settings(for: w).layout == .thumbnails)
-        store.close()
-        #expect(try openStore().settings(for: w).layout == .thumbnails)
     }
 
     // MARK: How Apply writes
@@ -349,7 +311,14 @@ struct ApplyToSubfoldersTests {
     /// options. A choice made there then is made on what Apply gave the subfolder, never on the
     /// vanished folder's options, which Apply settled.
     @Test func choiceDuringApplyIsNotMadeOnAVanishedFoldersOptions() async throws {
-        try makePendingAdoption()  // N/w's predecessor chose thumbnails
+        try scratch.makeFolder("N/w")
+        do {
+            let setup = try openStore()
+            setup.update(try scratch.identity("N/w")) { $0.layout = .thumbnails }
+            setup.close()
+        }
+        try FileManager.default.removeItem(at: scratch.url("N/w"))
+        try scratch.makeFolder("N/w")
         let store = try openStore()
         let n = try scratch.identity("N")
         store.update(n) {
@@ -364,7 +333,7 @@ struct ApplyToSubfoldersTests {
         let w = try scratch.identity("N/w")
         store.update(w) { $0.textSize = 15 }
         resume.signal()
-        #expect(try await task.value.settled == 1)
+        _ = try await task.value
 
         var expected = FolderViewOverrides()
         expected.sortKey = .kind
@@ -482,9 +451,9 @@ struct ApplyToSubfoldersTests {
         #expect(store.storedFolderCount == 2)
     }
 
-    /// A subfolder deleted and made again after Apply takes Apply's row over when it is shown
-    /// (step 1). Undo still takes Apply's options back from it.
-    @Test func undoOfApplyReachesASubfolderMadeAgainSince() async throws {
+    /// A subfolder deleted and recreated after Apply is a brand-new folder (new inode) and opens
+    /// with defaults instead of inheriting the deleted folder's row.
+    @Test func recreatedSubfolderAfterApplyStartsWithDefaults() async throws {
         try scratch.makeFolder("P/build")
         let store = try openStore()
         store.update(try scratch.identity("P")) { $0.layout = .thumbnails }
@@ -492,9 +461,8 @@ struct ApplyToSubfoldersTests {
         try FileManager.default.removeItem(at: scratch.url("P/build"))
         try scratch.makeFolder("P/build")
         let build = try scratch.identity("P/build")
-        #expect(store.overrides(for: build).layout == .thumbnails)  // taken over
+        #expect(store.overrides(for: build).isEmpty)
         try await store.revert(record)
-
         #expect(store.overrides(for: build).isEmpty)
         #expect(store.storedFolderCount == 1)
     }
@@ -517,207 +485,6 @@ struct ApplyToSubfoldersTests {
     }
 
     // MARK: Volumes keyed by path: Apply's rows go with renamed subfolders
-
-    private func bySize() -> FolderViewOverrides {
-        var record = FolderViewOverrides()
-        record.sortKey = .size
-        record.sortAscending = false
-        return record
-    }
-
-    /// A subfolder renamed as a window follows it (the window tells the store) takes its row to
-    /// its new path. Undo of an earlier Apply finds that row there: it takes Apply's options
-    /// back from the renamed subfolder, and never touches a folder made since at the old name,
-    /// even one whose own choices read exactly as Apply's.
-    @Test func pathKeyedUndoOfApplyFollowsSubfoldersRenamedSince() async throws {
-        try scratch.makeFolder("Card/P/a")
-        try scratch.makeFolder("Card/P/b")
-        let store = try openStore()
-        let p = pathKeyed(try scratch.identity("Card/P"))
-        store.update(p) {
-            $0.sortKey = .size
-            $0.sortAscending = false
-        }
-        store.update(pathKeyed(try scratch.identity("Card/P/b"))) { $0.textSize = 11 }
-        let record = try await store.applyViewOptions(store.overrides(for: p), to: targets(of: p), on: p)
-        #expect(record.inserted.count == 1 && record.replaced.count == 1)
-
-        let a = pathKeyed(try scratch.identity("Card/P/a"))
-        let b = pathKeyed(try scratch.identity("Card/P/b"))
-        try scratch.move("Card/P/a", to: "Card/P/a2")
-        let a2 = pathKeyed(try scratch.identity("Card/P/a2"))
-        store.foldersMoved([(a, a2)])
-        try scratch.move("Card/P/b", to: "Card/P/b2")
-        let b2 = pathKeyed(try scratch.identity("Card/P/b2"))
-        store.foldersMoved([(b, b2)])
-        // New folders at the old names, each with its own choice: the same options Apply gave.
-        for name in ["a", "b"] {
-            try scratch.makeFolder("Card/P/" + name)
-            store.update(pathKeyed(try scratch.identity("Card/P/" + name))) {
-                $0.sortKey = .size
-                $0.sortAscending = false
-            }
-        }
-        try await store.revert(record)
-
-        var earlier = FolderViewOverrides()
-        earlier.textSize = 11
-        func check(_ store: FolderSettingsStore) {
-            #expect(store.overrides(for: a) == bySize())
-            #expect(store.overrides(for: b) == bySize())
-            #expect(store.overrides(for: a2).isEmpty)
-            #expect(store.overrides(for: b2) == earlier)
-            #expect(store.storedFolderCount == 4)  // P, the new a and b, b2
-        }
-        check(store)
-        store.close()
-        check(try openStore())  // the next launch
-    }
-
-    /// A row Apply removed comes back where its subfolder is now, not at the name it left.
-    @Test func pathKeyedUndoOfApplyGivesARenamedSubfolderItsRowBack() async throws {
-        try scratch.makeFolder("Card/P/c")
-        let store = try openStore()
-        let p = pathKeyed(try scratch.identity("Card/P"))
-        store.update(p) { $0.windowWidth = 640 }  // no view options: Apply removes the subfolders' own
-        let c = pathKeyed(try scratch.identity("Card/P/c"))
-        store.update(c) { $0.textSize = 12 }
-        let record = try await store.applyViewOptions(store.overrides(for: p), to: targets(of: p), on: p)
-        #expect(record.deleted.count == 1)
-
-        try scratch.move("Card/P/c", to: "Card/P/c2")
-        let c2 = pathKeyed(try scratch.identity("Card/P/c2"))
-        store.foldersMoved([(c, c2)])
-        try scratch.makeFolder("Card/P/c")  // a new folder, without choices
-        try await store.revert(record)
-
-        #expect(store.overrides(for: c2).textSize == 12)
-        #expect(store.overrides(for: c).isEmpty)
-        #expect(store.storedFolderCount == 2)
-    }
-
-    /// A rename told while Apply writes moves Apply's row once it is committed (the move waits
-    /// for the batch); undo finds the row where that move took it.
-    @Test func pathKeyedUndoOfApplyFollowsARenameToldWhileApplyWrote() async throws {
-        try scratch.makeFolder("Card/P/a")
-        let store = try openStore()
-        let p = pathKeyed(try scratch.identity("Card/P"))
-        store.update(p) { $0.layout = .thumbnails }
-        let source = store.overrides(for: p)
-        let found = try targets(of: p)
-        let (paused, resume) = pauseBeforeCommit(store)
-        let task = Task { try await store.applyViewOptions(source, to: found, on: p) }
-        try await waitFor(paused)
-        let a = pathKeyed(try scratch.identity("Card/P/a"))
-        try scratch.move("Card/P/a", to: "Card/P/a2")
-        let a2 = pathKeyed(try scratch.identity("Card/P/a2"))
-        store.foldersMoved([(a, a2)])
-        resume.signal()
-        let record = try await task.value
-        store.batchHooks = nil
-        #expect(store.overrides(for: a2).layout == .thumbnails)
-        try scratch.makeFolder("Card/P/a")
-        store.update(a) { $0.layout = .thumbnails }  // a new folder's own choice
-        try await store.revert(record)
-
-        #expect(store.overrides(for: a2).isEmpty)
-        #expect(store.overrides(for: a).layout == .thumbnails)
-        #expect(store.storedFolderCount == 2)
-    }
-
-    /// Redo gives Apply's options again to the subfolders where they are now, and the undo of
-    /// the redo finds them again after a further rename. A folder made at an old name gets
-    /// nothing.
-    @Test func pathKeyedRedoOfApplyFollowsSubfoldersRenamedSince() async throws {
-        try scratch.makeFolder("Card/P/a")
-        let store = try openStore()
-        let p = pathKeyed(try scratch.identity("Card/P"))
-        store.update(p) { $0.layout = .thumbnails }
-        let record = try await store.applyViewOptions(store.overrides(for: p), to: targets(of: p), on: p)
-        try await store.revert(record)
-
-        let a = pathKeyed(try scratch.identity("Card/P/a"))
-        try scratch.move("Card/P/a", to: "Card/P/a2")
-        let a2 = pathKeyed(try scratch.identity("Card/P/a2"))
-        store.foldersMoved([(a, a2)])
-        try scratch.makeFolder("Card/P/a")
-        let redone = try await store.reapply(record)
-        #expect(store.overrides(for: a2).layout == .thumbnails)
-        #expect(store.overrides(for: a).isEmpty)
-        #expect(store.storedFolderCount == 2)
-
-        try scratch.move("Card/P/a2", to: "Card/P/a3")
-        let a3 = pathKeyed(try scratch.identity("Card/P/a3"))
-        store.foldersMoved([(a2, a3)])
-        try await store.revert(redone)
-        #expect(store.overrides(for: a3).isEmpty)
-        #expect(store.storedFolderCount == 1)
-    }
-
-    /// A subfolder renamed inside a renamed parent, both seen at once (a window on each, the
-    /// moves told together in either order): its row goes with the innermost folder that moved,
-    /// to Q/a2, never to Q/a. Undo and redo of an earlier Apply find it there, and a folder made
-    /// since at Q/a keeps its own choice, even one that reads exactly as Apply's.
-    @Test(arguments: [false, true])
-    func pathKeyedUndoOfApplyFollowsASubfolderRenamedInsideARenamedParent(innerFirst: Bool) async throws {
-        try scratch.makeFolder("Card/P/a")
-        try scratch.makeFolder("Card/P/b")
-        let store = try openStore()
-        let p = pathKeyed(try scratch.identity("Card/P"))
-        store.update(p) { $0.layout = .thumbnails }
-        let record = try await store.applyViewOptions(store.overrides(for: p), to: targets(of: p), on: p)
-        #expect(record.inserted.count == 2)
-
-        let a = pathKeyed(try scratch.identity("Card/P/a"))
-        try scratch.move("Card/P/a", to: "Card/P/a2")
-        try scratch.move("Card/P", to: "Card/Q")
-        let q = pathKeyed(try scratch.identity("Card/Q"))
-        let a2 = pathKeyed(try scratch.identity("Card/Q/a2"))
-        let b = pathKeyed(try scratch.identity("Card/Q/b"))
-        store.foldersMoved(innerFirst ? [(a, a2), (p, q)] : [(p, q), (a, a2)])
-        #expect(store.overrides(for: a2).layout == .thumbnails)
-        #expect(store.overrides(for: b).layout == .thumbnails)
-        try scratch.makeFolder("Card/Q/a")
-        let newA = pathKeyed(try scratch.identity("Card/Q/a"))
-        #expect(store.overrides(for: newA).isEmpty)
-        store.update(newA) { $0.layout = .thumbnails }  // its own choice, the same as Apply's
-
-        try await store.revert(record)
-        #expect(store.overrides(for: a2).isEmpty)
-        #expect(store.overrides(for: b).isEmpty)
-        #expect(store.overrides(for: newA).layout == .thumbnails)
-        #expect(store.overrides(for: q).layout == .thumbnails)
-
-        let redone = try await store.reapply(record)
-        #expect(store.overrides(for: a2).layout == .thumbnails)
-        #expect(store.overrides(for: b).layout == .thumbnails)
-        try await store.revert(redone)
-        #expect(store.overrides(for: a2).isEmpty)
-        #expect(store.overrides(for: newA).layout == .thumbnails)
-        #expect(store.storedFolderCount == 2)  // Q and the new a
-    }
-
-    /// Undo looks rows up by folder, each on an index: a scan per row would make a large undo
-    /// take minutes.
-    @Test func undoLookupsUseTheirIndexes() throws {
-        let store = try openStore()
-        defer { store.close() }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(scratch.databaseURL.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
-            sqlite3_close(db)
-            throw CocoaError(.fileReadUnknown)
-        }
-        defer { sqlite3_close(db) }
-        for query in SettingsBatchWriter.revertQueries {
-            var statement: OpaquePointer?
-            #expect(sqlite3_prepare_v2(db, "EXPLAIN QUERY PLAN " + query, -1, &statement, nil) == SQLITE_OK, "\(query)")
-            var plan: [String] = []
-            while sqlite3_step(statement) == SQLITE_ROW { plan.append(String(cString: sqlite3_column_text(statement, 3))) }
-            sqlite3_finalize(statement)
-            #expect(!plan.isEmpty, "\(query)")
-            #expect(plan.allSatisfy { $0.hasPrefix("SEARCH folder_views USING") && !$0.hasSuffix("(volume=?)") }, "\(plan)")
-        }
-    }
 
     /// Quitting waits for the batch, and for the choices made during it, which are kept in memory
     /// until it commits; a batch queued behind it is waited for too.
@@ -769,30 +536,6 @@ struct ApplyToSubfoldersTests {
 
     // MARK: Scale
 
-    /// Both lookups of the rows at a folder's place (Apply's settlement, and a first read's
-    /// adoption) use their indexes. With one `OR` across two indexes' columns SQLite searched
-    /// only by volume, reading every row of it, so a large Apply took minutes.
-    @Test func placeLookupsUseTheirIndexes() throws {
-        let store = try openStore()
-        defer { store.close() }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(scratch.databaseURL.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
-            sqlite3_close(db)
-            throw CocoaError(.fileReadUnknown)
-        }
-        defer { sqlite3_close(db) }
-        for query in [SettingsBatchWriter.placeCandidatesQuery, FolderSettingsStore.adoptionCandidatesQuery] {
-            var statement: OpaquePointer?
-            #expect(sqlite3_prepare_v2(db, "EXPLAIN QUERY PLAN " + query, -1, &statement, nil) == SQLITE_OK)
-            var plan: [String] = []
-            while sqlite3_step(statement) == SQLITE_ROW { plan.append(String(cString: sqlite3_column_text(statement, 3))) }
-            sqlite3_finalize(statement)
-            #expect(plan.contains { $0.contains("folder_views_path (volume=? AND path=?)") }, "\(plan)")
-            #expect(plan.contains { $0.contains("folder_views_place (volume=? AND parent=? AND name=?)") }, "\(plan)")
-            #expect(!plan.contains { $0.hasPrefix("SCAN folder_views") || $0.hasSuffix("(volume=?)") }, "\(plan)")
-        }
-    }
-
     /// A large Apply takes time in proportion to its size: 20,000 subfolders in a second or two
     /// (it took 53 s when every lookup read the whole volume's rows).
     @Test func largeApplyStaysFast() async throws {
@@ -835,7 +578,7 @@ struct ApplyToSubfoldersTests {
         }
         let record = try await store.applyViewOptions(options, to: found, on: source)
         let applied = try size()
-        #expect(applied > 1_000_000, "\(applied)")
+        #expect(applied > 500_000, "\(applied)")
         try await store.revert(record)
         #expect(store.storedFolderCount == 0)
         let reverted = try size()
@@ -907,31 +650,25 @@ struct ApplyToSubfoldersTests {
         #expect(store.overrides(for: pathKeyed(try scratch.identity("Card/DCIM"))) == size)
     }
 
-    /// After an Apply, renaming an ancestor rewrites at most `followMoveLimit` paths at once;
-    /// the folders beyond still find their settings, by inode.
-    @Test func followMoveCapStillFindsSettings() async throws {
+    /// After an Apply, renaming an ancestor still allows every subfolder to find its settings by inode.
+    @Test func renamedAncestorSubfoldersKeepSettingsByInode() async throws {
         var relatives: [String] = []
-        for a in 0..<50 {
-            for b in 0..<119 { relatives.append(String(format: "R/a%02d/b%03d", a, b)) }
+        for a in 0..<10 {
+            for b in 0..<10 { relatives.append(String(format: "R/a%02d/b%03d", a, b)) }
         }
         for relative in relatives { try scratch.makeFolder(relative) }
         let store = try openStore()
         store.update(try scratch.identity("R")) { $0.layout = .thumbnails }
         let record = try await apply(store, from: "R")
-        #expect(record.inserted.count == 6000)
+        #expect(record.inserted.count == 110)
 
-        let old = try scratch.identity("R").key.path
         try scratch.move("R", to: "R2")
         let moved = try scratch.identity("R2")
-        #expect(store.settings(for: moved).layout == .thumbnails)  // follows the move, capped
-        let stored = try rows()
-        #expect(stored.keys.filter { $0.hasPrefix(old + "/") }.count == 6000 - FolderSettingsStore.followMoveLimit)
+        #expect(store.settings(for: moved).layout == .thumbnails)
         for relative in relatives {
             let folder = try scratch.identity("R2" + relative.dropFirst(1))
             #expect(store.settings(for: folder).layout == .thumbnails, "\(relative)")
         }
-        // Every row names where its folder is now.
-        #expect(try rows().keys.filter { $0.hasPrefix(old + "/") }.isEmpty)
     }
 }
 

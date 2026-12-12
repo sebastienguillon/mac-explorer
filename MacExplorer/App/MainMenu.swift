@@ -1,6 +1,6 @@
 import AppKit
 
-/// The menu bar, built in code. Shortcuts follow Finder's where Finder has the command.
+/// Application menu bar following macOS conventions and Finder keyboard shortcuts.
 enum MainMenu {
     static func build() -> NSMenu {
         let main = NSMenu()
@@ -23,6 +23,8 @@ enum MainMenu {
         let menu = NSMenu(title: name)
         menu.addItem(item(String(localized: "About \(name)"), #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
         menu.addItem(.separator())
+        menu.addItem(item(String(localized: "Settings…"), #selector(AppDelegate.openSettings(_:)), ","))
+        menu.addItem(.separator())
         let services = NSMenuItem(title: String(localized: "Services"), action: nil, keyEquivalent: "")
         let servicesMenu = NSMenu(title: String(localized: "Services"))
         services.submenu = servicesMenu
@@ -39,22 +41,39 @@ enum MainMenu {
     }
 
     private static func fileMenu() -> NSMenu {
+        typealias B = BrowserWindowController
         let menu = NSMenu(title: String(localized: "File"))
         menu.addItem(item(String(localized: "New Window"), #selector(AppDelegate.newWindow(_:)), "n"))
-        menu.addItem(item(String(localized: "Open"), #selector(BrowserWindowController.openSelection(_:)), "o"))
+        menu.addItem(item(String(localized: "New Folder"), #selector(B.newFolder(_:)), "n", [.command, .shift]))
+        menu.addItem(item(String(localized: "New File"), #selector(B.newFile(_:))))
+        menu.addItem(.separator())
+        menu.addItem(item(String(localized: "Open"), #selector(B.openSelection(_:)), "o"))
+        menu.addItem(alternate(String(localized: "Open in New Window"), #selector(B.openInNewWindow(_:)), "o"))
+        menu.addItem(item(String(localized: "Quick Look"), #selector(B.toggleQuickLook(_:)), " ", []))
+        menu.addItem(item(String(localized: "Open in Terminal"), #selector(B.openInTerminal(_:)), "t", [.command, .control]))
+        menu.addItem(item(String(localized: "Show in Finder"), #selector(B.revealInFinder(_:))))
+        menu.addItem(.separator())
+        menu.addItem(item(String(localized: "Rename"), #selector(B.renameSelection(_:))))
+        menu.addItem(item(String(localized: "Duplicate"), #selector(B.duplicateSelection(_:)), "d"))
+        menu.addItem(.separator())
+        menu.addItem(item(String(localized: "Move to Trash"), #selector(B.moveToTrash(_:)), deleteKey))
+        menu.addItem(alternate(String(localized: "Delete Immediately…"), #selector(B.deleteImmediately(_:)), deleteKey))
         menu.addItem(.separator())
         menu.addItem(item(String(localized: "Close Window"), #selector(NSWindow.performClose(_:)), "w"))
         return menu
     }
 
     private static func editMenu() -> NSMenu {
+        typealias B = BrowserWindowController
         let menu = NSMenu(title: String(localized: "Edit"))
         menu.addItem(item(String(localized: "Undo"), Selector(("undo:")), "z"))
         menu.addItem(item(String(localized: "Redo"), Selector(("redo:")), "z", [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(item(String(localized: "Cut"), #selector(NSText.cut(_:)), "x"))
         menu.addItem(item(String(localized: "Copy"), #selector(NSText.copy(_:)), "c"))
+        menu.addItem(alternate(String(localized: "Copy as Pathname"), #selector(B.copyPathToClipboard(_:)), "c"))
         menu.addItem(item(String(localized: "Paste"), #selector(NSText.paste(_:)), "v"))
+        menu.addItem(alternate(String(localized: "Move Items Here"), #selector(B.moveItemsHere(_:)), "v"))
         menu.addItem(item(String(localized: "Select All"), #selector(NSText.selectAll(_:)), "a"))
         return menu
     }
@@ -97,7 +116,6 @@ enum MainMenu {
         menu.addItem(item(String(localized: "Utilities"), #selector(B.goUtilities(_:)), "u", [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(item(String(localized: "Go to Folder…"), #selector(B.goToFolder(_:)), "g", [.command, .shift]))
-        // ⌘↓ opens the selection, as in Finder. It has no visible menu item there either.
         let open = item(String(localized: "Open"), #selector(B.openSelection(_:)), downArrow)
         open.isHidden = true
         open.allowsKeyEquivalentWhenHidden = true
@@ -130,7 +148,13 @@ enum MainMenu {
         return item
     }
 
-    /// Key equivalents of ⌘↑ and ⌘↓, which also move the caret in a text field.
+    private static func alternate(_ title: String, _ action: Selector, _ key: String) -> NSMenuItem {
+        let item = item(title, action, key, [.command, .option])
+        item.isAlternate = true
+        return item
+    }
+
+    static let deleteKey = "\u{8}"
     static let upArrow = arrow(NSUpArrowFunctionKey)
     static let downArrow = arrow(NSDownArrowFunctionKey)
 

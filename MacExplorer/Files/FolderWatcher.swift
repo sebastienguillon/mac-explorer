@@ -3,14 +3,15 @@ import Darwin
 import Foundation
 import os
 
-/// Calls `onChange` (on the main thread) when the items of one folder change, when the date
-/// of one of its subfolders changes, or when the folder itself is renamed, moved or deleted.
+/// Calls `onChange` on the main thread when a watched folder's items change, when a direct
+/// subfolder's modification date changes, or when the folder itself is renamed/moved/deleted.
 final class FolderWatcher {
     private var stream: FSEventStreamRef?
     private let path: String
+    private let foldedPath: String
     private let onChange: () -> Void
-    /// The date each direct subfolder had at its last event.
     private var subfolderDates: [String: Stamp] = [:]
+    private static let subfolderCacheLimit = 2048
 
     private struct Stamp: Equatable {
         let seconds: Int
@@ -18,7 +19,8 @@ final class FolderWatcher {
     }
 
     init(folder: URL, onChange: @escaping () -> Void) {
-        path = FolderIdentity.fileSystemPath(folder)
+        path = FolderPath.normalised(FolderIdentity.fileSystemPath(folder))
+        foldedPath = path.lowercased()
         self.onChange = onChange
         start()
     }
@@ -53,29 +55,39 @@ final class FolderWatcher {
     }
 
     fileprivate func handle(paths: [String], rootChanged: Bool, mustRescan: Bool) {
-        // Directory-level events name the folder whose items changed. A subfolder's own items
-        // are not listed here, but its date is (Date Modified, and sorting by it).
-        var relevant = rootChanged || mustRescan
+        if rootChanged || mustRescan {
+            onChange()
+            return
+        }
         for event in paths {
-            let trimmed = event.count > 1 && event.hasSuffix("/") ? String(event.dropLast()) : event
-            if trimmed == path {
-                relevant = true
-            } else if (trimmed as NSString).deletingLastPathComponent == path, subfolderDateChanged(trimmed) {
-                relevant = true
+            let trimmed = FolderPath.normalised(event)
+            let folded = trimmed.lowercased()
+            // Match case-insensitively so FAT/exFAT/APFS casing differences never drop events,
+            // and short-circuit immediately on the first relevant change.
+            if folded == foldedPath {
+                onChange()
+                return
+            }
+            if FolderPath.parent(of: folded) == foldedPath, subfolderDateChanged(trimmed) {
+                onChange()
+                return
             }
         }
-        if relevant { onChange() }
     }
 
-    /// Writing to a file inside a subfolder reports the subfolder too but leaves its date
-    /// alone, so only a new date counts. The date the list shows is not known here, so a
-    /// subfolder's first event always counts.
     private func subfolderDateChanged(_ subfolder: String) -> Bool {
         var info = stat()
-        guard lstat(subfolder, &info) == 0 else { return true }
+        guard lstat(subfolder, &info) == 0 else {
+            subfolderDates.removeValue(forKey: subfolder)
+            return true
+        }
         let stamp = Stamp(seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
-        defer { subfolderDates[subfolder] = stamp }
-        return subfolderDates[subfolder] != stamp
+        if subfolderDates.count >= Self.subfolderCacheLimit, subfolderDates[subfolder] == nil {
+            subfolderDates.removeAll(keepingCapacity: true)
+        }
+        let previous = subfolderDates[subfolder]
+        subfolderDates[subfolder] = stamp
+        return previous != stamp
     }
 }
 
@@ -90,6 +102,7 @@ private nonisolated func folderWatcherCallback(
     guard let info else { return }
     let cPaths = paths.assumingMemoryBound(to: UnsafePointer<CChar>.self)
     var changed: [String] = []
+    changed.reserveCapacity(count)
     var rootChanged = false
     var mustRescan = false
     for index in 0..<count {
@@ -98,7 +111,6 @@ private nonisolated func folderWatcherCallback(
         if flags[index] & FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs) != 0 { mustRescan = true }
     }
     let address = UInt(bitPattern: info)
-    // The stream is scheduled on the main queue.
     MainActor.assumeIsolated {
         guard let pointer = UnsafeRawPointer(bitPattern: address) else { return }
         let watcher = Unmanaged<FolderWatcher>.fromOpaque(pointer).takeUnretainedValue()

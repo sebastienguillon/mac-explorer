@@ -231,6 +231,16 @@
         }
       }
     },
+    "An item named “%@” already exists in this location.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un élément nommé « %@ » existe déjà à cet emplacement."
+          }
+        }
+      }
+    },
     "Applications": {
       "localizations": {
         "fr": {
@@ -291,6 +301,16 @@
         }
       }
     },
+    "Apply to All": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Appliquer à tous"
+          }
+        }
+      }
+    },
     "Apply to Subfolders": {
       "localizations": {
         "fr": {
@@ -321,22 +341,32 @@
         }
       }
     },
-    "as List": {
+    "Are you sure you want to delete %lld items?": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Par liste"
+            "value": "Voulez-vous vraiment supprimer %lld éléments ?"
           }
         }
       }
     },
-    "as Thumbnails": {
+    "Are you sure you want to delete “%@”?": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Par vignettes"
+            "value": "Voulez-vous vraiment supprimer « %@ » ?"
+          }
+        }
+      }
+    },
+    "Are you sure you want to use a name that begins with a dot “.”?": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voulez-vous vraiment utiliser un nom commençant par un point « . » ?"
           }
         }
       }
@@ -401,6 +431,26 @@
         }
       }
     },
+    "Choose Application…": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choisir une application…"
+          }
+        }
+      }
+    },
+    "Choose Default Terminal": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choisir le terminal par défaut"
+          }
+        }
+      }
+    },
     "Close Window": {
       "localizations": {
         "fr": {
@@ -421,12 +471,72 @@
         }
       }
     },
+    "Copied %lld paths to clipboard": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld chemins copiés dans le presse-papiers"
+          }
+        }
+      }
+    },
+    "Copied path to clipboard": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chemin copié dans le presse-papiers"
+          }
+        }
+      }
+    },
     "Copy": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
             "value": "Copier"
+          }
+        }
+      }
+    },
+    "Copy Path": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier le chemin"
+          }
+        }
+      }
+    },
+    "Copy as Pathname": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier en tant que nom de chemin"
+          }
+        }
+      }
+    },
+    "Copy the current folder or selected item path to the clipboard": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier le chemin du dossier actuel ou de la sélection dans le presse-papiers"
+          }
+        }
+      }
+    },
+    "Couldn’t open folder in Terminal.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible d’ouvrir le dossier dans le terminal."
           }
         }
       }
@@ -511,12 +621,52 @@
         }
       }
     },
+    "Default Terminal:": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal par défaut :"
+          }
+        }
+      }
+    },
+    "Delete": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supprimer"
+          }
+        }
+      }
+    },
+    "Delete Immediately…": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supprimer immédiatement…"
+          }
+        }
+      }
+    },
     "Desktop": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
             "value": "Bureau"
+          }
+        }
+      }
+    },
+    "Do you want to keep both items, skip this item, or replace the existing item (moving it to the Trash)?": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voulez-vous conserver les deux éléments, ignorer cet élément ou remplacer l’élément existant (en le plaçant dans la corbeille) ?"
           }
         }
       }
@@ -552,12 +702,32 @@
         }
       }
     },
+    "Duplicate": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dupliquer"
+          }
+        }
+      }
+    },
     "Edit": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
             "value": "Édition"
+          }
+        }
+      }
+    },
+    "Eject": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Éjecter"
           }
         }
       }
@@ -588,6 +758,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Fichier"
+          }
+        }
+      }
+    },
+    "Files:": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fichiers :"
           }
         }
       }
@@ -752,22 +932,22 @@
         }
       }
     },
+    "Keep Both": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conserver les deux"
+          }
+        }
+      }
+    },
     "Kind": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
             "value": "Type"
-          }
-        }
-      }
-    },
-    "large icon size": {
-      "localizations": {
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "icônes de grande taille"
           }
         }
       }
@@ -802,26 +982,6 @@
         }
       }
     },
-    "macOS protects other apps’ data.": {
-      "localizations": {
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "macOS protège les données des autres apps."
-          }
-        }
-      }
-    },
-    "macOS protects this folder. Open it to include its size.": {
-      "localizations": {
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "macOS protège ce dossier. Ouvrez-le pour inclure sa taille."
-          }
-        }
-      }
-    },
     "Minimize": {
       "localizations": {
         "fr": {
@@ -838,6 +998,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Modifié"
+          }
+        }
+      }
+    },
+    "Move": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Déplacer"
+          }
+        }
+      }
+    },
+    "Move Items Here": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Déplacer les éléments ici"
+          }
+        }
+      }
+    },
+    "Move to Trash": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Placer dans la corbeille"
           }
         }
       }
@@ -868,6 +1058,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Nom"
+          }
+        }
+      }
+    },
+    "New File": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nouveau fichier"
+          }
+        }
+      }
+    },
+    "New Folder": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nouveau dossier"
           }
         }
       }
@@ -922,6 +1132,36 @@
         }
       }
     },
+    "Open in New Window": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrir dans une nouvelle fenêtre"
+          }
+        }
+      }
+    },
+    "Open in Terminal": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrir dans le terminal"
+          }
+        }
+      }
+    },
+    "Open the current folder in your default terminal": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrir le dossier actuel dans votre terminal par défaut"
+          }
+        }
+      }
+    },
     "Open this folder to include its size.": {
       "localizations": {
         "fr": {
@@ -938,6 +1178,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Coller"
+          }
+        }
+      }
+    },
+    "Paste (Move Here)": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coller (Déplacer ici)"
           }
         }
       }
@@ -982,6 +1232,16 @@
         }
       }
     },
+    "Quick Look": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coup d’œil"
+          }
+        }
+      }
+    },
     "Quit %@": {
       "localizations": {
         "fr": {
@@ -998,6 +1258,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Rétablir"
+          }
+        }
+      }
+    },
+    "Rename": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Renommer"
+          }
+        }
+      }
+    },
+    "Replace": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remplacer"
           }
         }
       }
@@ -1028,6 +1308,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Services"
+          }
+        }
+      }
+    },
+    "Settings": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Réglages"
+          }
+        }
+      }
+    },
+    "Settings…": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Réglages…"
           }
         }
       }
@@ -1072,26 +1372,6 @@
         }
       }
     },
-    "Show icon preview": {
-      "localizations": {
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Utiliser un aperçu comme icône"
-          }
-        }
-      }
-    },
-    "Show or hide the preview": {
-      "localizations": {
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Afficher ou masquer l’aperçu"
-          }
-        }
-      }
-    },
     "Show Preview": {
       "localizations": {
         "fr": {
@@ -1112,6 +1392,46 @@
         }
       }
     },
+    "Show hidden files": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Afficher les fichiers cachés"
+          }
+        }
+      }
+    },
+    "Show icon preview": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utiliser un aperçu comme icône"
+          }
+        }
+      }
+    },
+    "Show in Finder": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Afficher dans le Finder"
+          }
+        }
+      }
+    },
+    "Show or hide the preview": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Afficher ou masquer l’aperçu"
+          }
+        }
+      }
+    },
     "Size": {
       "localizations": {
         "fr": {
@@ -1122,12 +1442,12 @@
         }
       }
     },
-    "small icon size": {
+    "Skip": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "icônes de petite taille"
+            "value": "Ignorer"
           }
         }
       }
@@ -1148,6 +1468,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tri en cours…"
+          }
+        }
+      }
+    },
+    "Stop": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrêter"
           }
         }
       }
@@ -1193,6 +1523,76 @@
         }
       }
     },
+    "The file couldn’t be created.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de créer le fichier."
+          }
+        }
+      }
+    },
+    "The folder couldn’t be created.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de créer le dossier."
+          }
+        }
+      }
+    },
+    "The item changed before it could be renamed.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’élément a changé avant d’avoir pu être renommé."
+          }
+        }
+      }
+    },
+    "The item couldn’t be duplicated.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’élément n’a pas pu être dupliqué."
+          }
+        }
+      }
+    },
+    "The item couldn’t be moved to the Trash.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’élément n’a pas pu être placé dans la corbeille."
+          }
+        }
+      }
+    },
+    "The name contains an invalid character.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le nom contient un caractère non valide."
+          }
+        }
+      }
+    },
+    "The name “%@” is already taken.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le nom « %@ » est déjà pris."
+          }
+        }
+      }
+    },
     "The settings file will grow by about %@.": {
       "localizations": {
         "fr": {
@@ -1223,12 +1623,42 @@
         }
       }
     },
+    "These items will be deleted immediately. You can’t undo this action.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ces éléments seront supprimés immédiatement. Cette action est irréversible."
+          }
+        }
+      }
+    },
+    "These names are reserved for the system. If you go ahead, the item will be hidden.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ces noms sont réservés au système. Si vous continuez, l’élément sera masqué."
+          }
+        }
+      }
+    },
     "This folder has no subfolders.": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
             "value": "Ce dossier ne contient aucun sous-dossier."
+          }
+        }
+      }
+    },
+    "This item will be deleted immediately. You can’t undo this action.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cet élément sera supprimé immédiatement. Cette action est irréversible."
           }
         }
       }
@@ -1299,6 +1729,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Utiliser les dates relatives"
+          }
+        }
+      }
+    },
+    "Use “.”": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utiliser « . »"
           }
         }
       }
@@ -1379,6 +1819,216 @@
           "stringUnit": {
             "state": "translated",
             "value": "Réduire/agrandir"
+          }
+        }
+      }
+    },
+    "as List": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Par liste"
+          }
+        }
+      }
+    },
+    "as Thumbnails": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Par vignettes"
+          }
+        }
+      }
+    },
+    "copy": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "copie"
+          }
+        }
+      }
+    },
+    "large icon size": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "icônes de grande taille"
+          }
+        }
+      }
+    },
+    "macOS protects other apps’ data.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS protège les données des autres apps."
+          }
+        }
+      }
+    },
+    "macOS protects this folder. Open it to include its size.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS protège ce dossier. Ouvrez-le pour inclure sa taille."
+          }
+        }
+      }
+    },
+    "small icon size": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "icônes de petite taille"
+          }
+        }
+      }
+    },
+    "untitled": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "sans titre"
+          }
+        }
+      }
+    },
+    "untitled folder": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "dossier sans titre"
+          }
+        }
+      }
+    },
+    "“%@” can’t be deleted because macOS requires it.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » ne peut pas être supprimé car macOS en a besoin."
+          }
+        }
+      }
+    },
+    "“%@” can’t be moved because macOS requires it.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » ne peut pas être déplacé car macOS en a besoin."
+          }
+        }
+      }
+    },
+    "“%@” can’t be moved to the Trash because macOS requires it.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » ne peut pas être placé dans la corbeille car macOS en a besoin."
+          }
+        }
+      }
+    },
+    "“%@” can’t be pasted inside itself.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » ne peut pas être collé dans lui-même."
+          }
+        }
+      }
+    },
+    "“%@” can’t be renamed because macOS requires it.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » ne peut pas être renommé car macOS en a besoin."
+          }
+        }
+      }
+    },
+    "“%@” can’t be replaced because macOS requires it.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » ne peut pas être remplacé car macOS en a besoin."
+          }
+        }
+      }
+    },
+    "“%@” couldn’t be copied.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » n’a pas pu être copié."
+          }
+        }
+      }
+    },
+    "“%@” couldn’t be deleted.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » n’a pas pu être supprimé."
+          }
+        }
+      }
+    },
+    "“%@” couldn’t be moved.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » n’a pas pu être déplacé."
+          }
+        }
+      }
+    },
+    "“%@” couldn’t be renamed.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » n’a pas pu être renommé."
+          }
+        }
+      }
+    },
+    "“%@” couldn’t be replaced.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » n’a pas pu être remplacé."
+          }
+        }
+      }
+    },
+    "“%@” is reserved by macOS and can’t be used.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » est réservé par macOS et ne peut pas être utilisé."
           }
         }
       }
