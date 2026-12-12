@@ -1650,11 +1650,41 @@ extension FolderSpellingTests {
             #expect(store.overrides(for: try listed("t/X/kept")).iconSize == 32)
         }
 
+        /// Re-check (R28): B15i with births. A row marked with the inode of a folder standing at
+        /// its path, but for an earlier folder (another birth), is not that folder's: it gets the
+        /// mark "owner unknown". The row of the folder standing there keeps its mark (control).
+        @Test func rowOfAnEarlierFolderWithTheInodeOfOneStandingIsRefusedAfterADeletion() throws {
+            try make("t", "t/X", "t/X/kept", "t/X/again")
+            let t = try inode("t")
+            let left = try inode("t/X")
+            let kept = try inode("t/X/kept")
+            let again = try inode("t/X/again")
+            let gone = left + 1_000_000
+            let model = Model()
+            model.set([t: [(left, true, bytes("X"))]])
+            Self.use(model)
+            defer { FolderSpelling.setListingForTesting(nil) }
+            let store = try openStore()
+            defer { store.close() }
+            try insert("t/X", text15, madeFor: Int64(gone))
+            try insert("t/X/kept", icons32, madeFor: Int64(kept))
+            try insert("t/X/again", bySize, madeFor: Int64(again))
+            _ = try table("UPDATE folder_views SET made_for_birth = \(try birth("t/X/kept")) WHERE path = 't/X/kept'")
+            _ = try table("UPDATE folder_views SET made_for_birth = \(try birth("t/X/again") - 2) WHERE path = 't/X/again'")
+            store.foldersGone([
+                FolderSettingsStore.Departure(
+                    key: FolderKey(volume: volume, path: "t/X"), inode: gone, mount: mount, seenThereAt: nil, deleted: true)
+            ])
+            let found = try marks()
+            #expect(found["t/X/kept"] == String(kept))
+            #expect(found["t/X/again"] == "-1")
+        }
+
         // MARK: Section 7 of the addendum (B15k, B15l; the checkers' tests)
 
         /// B15k (re3-code F2; check3's test). Window A shows t/X, not listed alike at its first
         /// look; a later look of A sees X listed alike (`Held.look` says so). Window B, on the
-        /// same volume, then sees an unrelated rename: `followPathKeyedMoves` holds A's folders
+        /// same volume, then sees an unrelated rename: `followNow` holds A's folders
         /// again through A's `folder` (`holdAbove(s.old)`), whose looks are those of A's first
         /// show. A look on `Held` is never replaced by an older one: A's flag stays. X is then
         /// deleted while shown, and the other folder (an older one, renamed into the other

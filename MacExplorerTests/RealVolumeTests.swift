@@ -78,6 +78,15 @@ final class RealVolume {
         isAttached = false
     }
 
+    /// Detaches it as the user's Eject does (never forced): `hdiutil`'s exit status. An eject
+    /// that fails ("Resource busy") leaves it attached, for `cleanUp` to force.
+    func detachReporting() -> Int32 {
+        guard isAttached else { return 0 }
+        let status = hdiutil(["detach", mountPoint.path])
+        if status == 0 { isAttached = false }
+        return status
+    }
+
     /// The stick taken out and put back, after a quiet moment. The moment is for the test's
     /// other process to be the first to look in the new mount session: whatever watches the
     /// test's folder (a file watcher, an indexer) looks at what was made on the volume a moment
@@ -1329,7 +1338,8 @@ struct RealVolumeTests {
             chooser.userChanged { $0.textSize = 12 }
             #expect(chooser.navigate(to: volume.url(older + "/sub")))
             #expect(await settled(chooser))
-            chooser.userChanged { $0.textSize = 13 }
+            // Not 13, the default the subfolder shows: a pick that changes nothing saves nothing.
+            chooser.userChanged { $0.textSize = 14 }
             chooser.close()
             #expect(try storedMarks(in: database) == [StoredMark(twinKey, first), StoredMark(twinKey + "/sub", sub)])
 

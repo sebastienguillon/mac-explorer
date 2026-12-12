@@ -67,6 +67,11 @@ final class FolderAncestry {
         /// none): on a FAT or exFAT volume, what the rows made for it are marked with
         /// (`FolderIdentity.madeFor`).
         let inode: UInt64
+        /// The folder's birth, as that `fstat` gave it (nil when it gave none): what the rows made
+        /// for it carry with the mark (`FolderIdentity.birth`).
+        let birth: Double?
+        /// The Mac's UTC offset when `birth` was read (`FolderIdentity.birthOffset`).
+        let birthOffset: Int
         fileprivate(set) var path: String
         fileprivate(set) var key = ""
         fileprivate(set) var isGone = false
@@ -129,14 +134,17 @@ final class FolderAncestry {
             toldLeft = true
             return FolderSettingsStore.Departure(
                 key: key, inode: inode, mount: mount, seenThereAt: seenThereAt, toldAt: toldAt, look: look,
-                deleted: deleted ?? wasDeleted)
+                deleted: deleted ?? wasDeleted, birth: birth, offset: birthOffset)
         }
 
         fileprivate init?(_ path: String, on queue: Int32) {
             descriptor = open(path, O_EVTONLY)
             guard descriptor >= 0 else { return nil }
             var info = stat()
-            inode = fstat(descriptor, &info) == 0 ? UInt64(info.st_ino) : 0
+            let read = fstat(descriptor, &info) == 0
+            inode = read ? UInt64(info.st_ino) : 0
+            birth = read ? FolderIdentity.birth(info, at: path) : nil
+            birthOffset = FolderIdentity.utcOffsetNow()
             self.path = path
             var change = kevent(
                 ident: UInt(descriptor), filter: Int16(EVFILT_VNODE), flags: UInt16(EV_ADD | EV_CLEAR),
@@ -152,6 +160,9 @@ final class FolderAncestry {
         let inode: UInt64
         let birthSeconds: Int
         let birthNanoseconds: Int
+
+        /// The birth time in seconds since 1970, as a row's `made_for_birth` keeps it.
+        var birth: Double { Double(birthSeconds) + Double(birthNanoseconds) / 1_000_000_000 }
     }
 
     /// The shown folder's.

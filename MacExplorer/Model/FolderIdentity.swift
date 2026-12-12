@@ -43,6 +43,37 @@ nonisolated struct FolderIdentity: Hashable, Sendable {
     /// B15h (`FolderAncestry.Held.look`). Taken from the passes that spelled the key, so it costs
     /// nothing. Empty elsewhere. Not part of the identity: two finds of one folder are equal.
     var looks = FolderSpelling.Looks()
+    /// The folder's birth time when it was found (`resolve`, from the same `stat` as `inode`), in
+    /// seconds since 1970; nil for an identity built without looking. On a listed volume a row's
+    /// mark is compared with the birth too (`FolderSettingsStore.pathOnlyRow`, schema 6): FAT and
+    /// exFAT give a deleted folder's inode to the next folder made, which is born later. Not part
+    /// of the identity, as `looks`: two finds of one folder are equal.
+    var foundBirth = FoundBirth()
+
+    /// `foundBirth`'s value.
+    var birth: Double? {
+        get { foundBirth.seconds }
+        set { foundBirth.seconds = newValue }
+    }
+
+    /// The Mac's UTC offset when `birth` was read (seconds east of UTC; nil: unknown). FAT reads
+    /// a birth in the offset of the moment it is read (`sameBirth(_:keptAt:_:readAt:)`).
+    var birthOffset: Int? { foundBirth.offset }
+
+    /// A birth time kept with an identity, never compared with it (see `foundBirth`), and the UTC
+    /// offset it was read in.
+    nonisolated struct FoundBirth: Hashable, Sendable {
+        var seconds: Double?
+        var offset: Int?
+
+        init(_ seconds: Double? = nil, offset: Int? = nil) {
+            self.seconds = seconds
+            self.offset = offset
+        }
+
+        static func == (_: FoundBirth, _: FoundBirth) -> Bool { true }
+        func hash(into _: inout Hasher) {}
+    }
 
     var path: String { Self.fileSystemPath(url) }
 
@@ -91,11 +122,126 @@ nonisolated struct FolderIdentity: Hashable, Sendable {
     /// that folder showed this one's choices [review F2]. It may be this very folder, given a
     /// cluster with its first item: a window that sees it then shows it anew, through its new
     /// identity (`BrowserWindowController.replacement`, rule B16b).
-    var standing: Standing {
+    var standing: Standing { standingStamp().standing }
+
+    /// `standing`, and the birth time of the folder standing there (seconds; nil when nothing
+    /// stands), from the same `lstat`: a row marked for this folder records it (schema 6).
+    ///
+    /// The folder there is this one only if its birth is this one's too, when both are known
+    /// (`birthAllows`): FAT and exFAT give a deleted folder's inode to the next folder made, and
+    /// an undo or a window size kept for the deleted one wrote over that folder's own row
+    /// [follow sticks check F1, FAT16 and FAT32].
+    func standingStamp() -> (standing: Standing, birth: Double?) {
         var info = stat()
-        guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return .nothing }
+        guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return (.nothing, nil) }
         let there = Self.inode(info, at: path)
-        return there == inode || (madeFor == 0 && !Self.isRealInode(there)) ? .itself : .another
+        let thereBirth = Self.birth(info, at: path)
+        let standing: Standing
+        if madeFor == 0 && !Self.isRealInode(there) {
+            standing = .itself
+        } else if there == inode {
+            standing = Self.birthAllows(birth, keptAt: birthOffset, thereBirth) ? .itself : .another
+        } else {
+            standing = .another
+        }
+        return (standing, thereBirth)
+    }
+
+    /// Whether two birth times (seconds since 1970) read in one UTC offset are one folder's:
+    /// equal to the millisecond.
+    ///
+    /// FAT and exFAT give a deleted folder's inode (its first cluster) to the next folder made,
+    /// anywhere on the volume; the birth tells the two apart. FAT and exFAT keep a birth to their
+    /// tick (2 s, 10 ms), and a folder reads the same birth after a rename, a move and a remount
+    /// [measured: `mxspike-births.sh`]. A birth a tick off, or a quarter hour off, is another
+    /// folder's: accepting whole quarter hours (for time-zone changes) gave a folder made with a
+    /// freed inode 15 minutes after the deleted one that one's settings [follow re-check R1,
+    /// FAT16 and FAT32, 10 of 10]. A change of offset is told by the offsets the births were
+    /// read in (`sameBirth(_:keptAt:_:readAt:)`).
+    nonisolated static func sameBirth(_ one: Double, _ other: Double) -> Bool {
+        abs(one - other) < 0.001
+    }
+
+    /// Whether a birth kept (read when the Mac's UTC offset was `keptOffset`) and one read in
+    /// `readOffset` are one folder's: equal (a birth that does not move: an exFAT folder stored
+    /// with its UTC offset), or, both offsets known and different, equal as local times.
+    ///
+    /// A FAT folder's birth is stored in local time and read with the UTC offset in force when it
+    /// is read, so it moves by exactly the change at a daylight-saving or time-zone change, as
+    /// does an exFAT folder's stored without a UTC offset (made elsewhere) [measured:
+    /// follow/fix/tz, `mxspike-fatdot.py`, `mxspike-expatch.py`: a July birth read with
+    /// December's offset]. Only that one shift is accepted, and only when the offset did change:
+    /// in one offset a birth is compared exactly. An offset not known compares exactly.
+    nonisolated static func sameBirth(_ kept: Double, keptAt keptOffset: Int?, _ read: Double, readAt readOffset: Int?)
+        -> Bool
+    {
+        if sameBirth(kept, read) { return true }
+        guard let keptOffset, let readOffset, keptOffset != readOffset else { return false }
+        return sameBirth(kept + Double(keptOffset), read + Double(readOffset))
+    }
+
+    /// `sameBirth` when both are known (both read in this session's offset); a birth that is not
+    /// known compares nothing.
+    nonisolated static func birthAllows(_ one: Double?, _ other: Double?) -> Bool {
+        guard let one, let other else { return true }
+        return sameBirth(one, other)
+    }
+
+    /// A birth kept with the offset it was read in (`keptOffset`; a row's `made_for_birth` and
+    /// `made_for_offset`), and one read now: `sameBirth(_:keptAt:_:readAt:)`. A birth that is not
+    /// known compares nothing.
+    nonisolated static func birthAllows(_ kept: Double?, keptAt keptOffset: Int?, _ read: Double?) -> Bool {
+        guard let kept, let read else { return true }
+        return sameBirth(kept, keptAt: keptOffset, read, readAt: utcOffsetNow())
+    }
+
+    /// Two births kept, each with the offset it was read in.
+    nonisolated static func birthAllows(_ one: Double?, keptAt oneOffset: Int?, _ other: Double?, keptAt otherOffset: Int?)
+        -> Bool
+    {
+        guard let one, let other else { return true }
+        return sameBirth(one, keptAt: oneOffset, other, readAt: otherOffset)
+    }
+
+    /// `birthAllows(_:keptAt:_:)` in SQL, for a statement: `column` the kept birth, `offsetColumn`
+    /// the offset it was read in, `parameter` a birth (or NULL) read in the offset `readOffset`:
+    /// by default now, the connection's function `mx_utc_offset()` (`SQLiteConnection`); a
+    /// parameter for a birth a window read earlier (NULL: compared exactly). The tests compare
+    /// it with `sameBirth`.
+    nonisolated static func birthAllowsSQL(
+        _ column: String, _ offsetColumn: String, _ parameter: String, readAt readOffset: String = "mx_utc_offset()"
+    ) -> String {
+        """
+        (\(column) IS NULL OR \(parameter) IS NULL OR abs(\(column) - \(parameter)) < 0.001 \
+        OR (\(offsetColumn) IS NOT NULL AND \(offsetColumn) <> \(readOffset) \
+        AND abs(\(column) + \(offsetColumn) - \(parameter) - \(readOffset)) < 0.001))
+        """
+    }
+
+    /// The offset to keep with a birth (`parameter`) recorded now, in SQL: the offset of now, or
+    /// NULL with no birth.
+    nonisolated static func offsetNowSQL(for parameter: String) -> String {
+        "(CASE WHEN \(parameter) IS NULL THEN NULL ELSE mx_utc_offset() END)"
+    }
+
+    /// The Mac's UTC offset now, in seconds east of UTC (`localtime_r`'s `tm_gmtoff`): what a FAT
+    /// driver reads a birth with, and what a birth recorded now is kept with (`made_for_offset`).
+    nonisolated static func utcOffsetNow() -> Int {
+        #if DEBUG
+            if let modelled = utcOffsetForTesting { return modelled }
+        #endif
+        var now = time(nil)
+        var parts = tm()
+        guard localtime_r(&now, &parts) != nil else { return 0 }
+        return parts.tm_gmtoff
+    }
+
+    /// The birth time `stat` or `lstat` gave for the item at `path`, in seconds since 1970.
+    nonisolated static func birth(_ info: stat, at path: String) -> Double {
+        #if DEBUG
+            if let modelled = birthsForTesting.withLock({ $0[path] }) { return modelled }
+        #endif
+        return Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1_000_000_000
     }
 
     /// Whether this folder is listed alike: a name on its path is carried by more than one
@@ -192,7 +338,8 @@ nonisolated struct FolderIdentity: Hashable, Sendable {
             inode: inode(info, at: canonical),
             volumeRootPath: volumeRoot,
             supportsPersistentIDs: persistent,
-            keyedByListing: listed, foundPath: foundPath, mountVolume: mountVolume, looks: looks)
+            keyedByListing: listed, foundPath: foundPath, mountVolume: mountVolume, looks: looks,
+            foundBirth: FoundBirth(birth(info, at: canonical), offset: utcOffsetNow()))
     }
 
     /// The volume key of a volume the kernel knows as `kernelUUID`, of file system `typeName`
@@ -241,7 +388,7 @@ nonisolated struct FolderIdentity: Hashable, Sendable {
     }
 
     /// The inode `stat` or `lstat` gave for the item at `path`.
-    private static func inode(_ info: stat, at path: String) -> UInt64 {
+    nonisolated static func inode(_ info: stat, at path: String) -> UInt64 {
         #if DEBUG
             if let modelled = inodesForTesting.withLock({ $0[path] }) { return modelled }
         #endif
@@ -254,6 +401,13 @@ nonisolated struct FolderIdentity: Hashable, Sendable {
         /// identifies nothing, on a test machine whose volumes give every folder a real one. By
         /// path and behind a lock: tests run side by side.
         nonisolated static let inodesForTesting = OSAllocatedUnfairLock(initialState: [String: UInt64]())
+
+        /// Tests: the birth time read for these paths (`birth`), whatever the volume says: FAT
+        /// gives a folder made after a deletion the deleted folder's inode with another birth.
+        nonisolated static let birthsForTesting = OSAllocatedUnfairLock(initialState: [String: Double]())
+        /// Tests: the Mac's UTC offset, as a time-zone change would set it, for the task that sets
+        /// it (and what it calls at once: the store's statements read it through `mx_utc_offset()`).
+        @TaskLocal nonisolated static var utcOffsetForTesting: Int?
     #endif
 
     /// The absolute path of a stored relative path on this identity's volume.

@@ -31,6 +31,11 @@ nonisolated enum AppEnvironment {
     /// table is built for, so privacy checks run against a fake home, never the real one.
     static let protectedHomeOverride: String? = argument("MXProtectedHome")
 
+    /// `-MXFeedRoot /path` (scripted runs): the feed (rule B18) follows only volumes mounted
+    /// inside it. A scripted run without it follows none, so it never streams a volume it did
+    /// not make.
+    static let feedRoot: String? = argument("MXFeedRoot")
+
     static var isScripted: Bool { script != nil }
 
     /// Finder's default view options, read-only, as the fallback below the app's own defaults.

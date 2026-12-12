@@ -464,9 +464,11 @@ import Testing
     // MARK: FAT, for real
 
     /// Opt-in (`MX_VOLUME_TESTS=1`, `MX_VOLUME_DIR`, `MX_FAT_IMAGE`): the in-session case on a FAT
-    /// image, where a rename changes neither inodes nor times and the volume keeps no event
-    /// history (`FSEventsCopyUUIDForDevice` is NULL [measured]): nothing is written down, so the
-    /// next session walks again.
+    /// image, where a rename changes neither inodes nor times. Mounted `-nobrowse` outside a path
+    /// holding "/Users/", the volume keeps no event history (`FSEventsCopyUUIDForDevice` is NULL
+    /// [measured]); under one it keeps one, as a stick mounted the usual way does (follow round,
+    /// m1), and FAT is still never trusted with totals (`FolderSizeService.volumeState`). Either
+    /// way nothing is written down, so the next session walks again.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MX_VOLUME_TESTS"] == "1"))
     func rowsBelowAFolderMovedAwayAndBackOnFATAreComputedAgain() async throws {
         let environment = ProcessInfo.processInfo.environment
@@ -492,7 +494,8 @@ import Testing
 
         let feed = FSEventsChangeFeed(latency: 0.1)
         var info = stat()
-        #expect(stat(volume, &info) == 0 && feed.historyUUID(forDevice: info.st_dev) == nil)
+        #expect(stat(volume, &info) == 0)
+        if !mountPoint.path.contains("/Users/") { #expect(feed.historyUUID(forDevice: info.st_dev) == nil) }
         let clock = ManualClock()
         let cache = MemorySizeCache()
         let volatile = MemorySizeCache()

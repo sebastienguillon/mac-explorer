@@ -712,9 +712,14 @@ struct SizeWalkerTests {
         try #require(hdiutil(["attach", "-nobrowse", "-noautoopen", "-mountpoint", mountPoint.path, copy.path]) == 0)
         var mounted = true
         defer { if mounted { _ = hdiutil(["detach", mountPoint.path, "-force"]) } }
+        // In a folder, not at the root: on a FAT16 image mounted under a "/Users/" path (fseventsd
+        // keeps a history there, as for a stick), the 44th folder made at the root read back as a
+        // regular file and nothing could be made in it ("Not a directory"), while 379 of the
+        // root's 512 slots were never used. Inside a folder all 100 were made [follow fix pass,
+        // `mxspike-fat16root.py`].
         for index in 0..<100 {
             try FileManager.default.createDirectory(
-                at: mountPoint.appendingPathComponent("d\(index)/e"), withIntermediateDirectories: true)
+                at: mountPoint.appendingPathComponent("w/d\(index)/e"), withIntermediateDirectories: true)
         }
         let mountPath = try #require(FolderIdentity.canonicalPath(of: mountPoint))
         let guardian = DiskArbitrationEjectGuard()

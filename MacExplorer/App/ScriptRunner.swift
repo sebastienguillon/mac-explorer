@@ -395,6 +395,11 @@ final class ScriptRunner {
             #else
                 Self.say("batchpause: Debug builds only")
             #endif
+        case "feeds":
+            feedsCommand()
+        case "feedsettle":
+            let settled = await app.feeds?.settle(timeout: Double(argument) ?? 10) ?? true
+            Self.say("feedsettle: \(settled ? "settled" : "not settled")")
         case "sizes":
             await sizesCommand(argument)
         case "touch":
@@ -411,6 +416,21 @@ final class ScriptRunner {
     }
 
     private var currentFolder: String? { window?.folder?.path }
+
+    /// One line per feed (rule B18).
+    private func feedsCommand() {
+        guard let feeds = app.feeds else { return Self.say("feeds: none") }
+        let statuses = feeds.statuses
+        if statuses.isEmpty { Self.say("feeds: none running") }
+        for status in statuses {
+            let history = status.history.map { $0 ? "yes" : "no" } ?? "unknown"
+            Self.say(
+                "feed \(status.volume) at \(status.mount): \(status.state), history \(history), replayed \(status.replayed), "
+                    + "pending \(status.pending), plans \(status.plans), writes \(status.writes), moved \(status.moved), "
+                    + "restored \(status.restored), drops \(status.drops), dropped paths \(status.droppedPaths), "
+                    + "marked \(status.marked)")
+        }
+    }
 
     // MARK: Sizes
 

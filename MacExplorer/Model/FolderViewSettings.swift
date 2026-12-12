@@ -339,6 +339,39 @@ nonisolated extension FolderViewOverrides {
         return result
     }
 
+    /// A pick that changes nothing saves nothing: `self` is `old` after a user's pick. Every
+    /// option whose shown value (resolved over `defaults`) the pick leaves as it was goes back
+    /// to what `old` held, owned or not. So re-picking the value shown neither pins it (when it
+    /// came from the defaults) nor removes it (when the folder owned it), and only the options
+    /// that really changed are written. The window size and unknown keys are not view options
+    /// and are left as `self` has them.
+    func keepingOnlyRealChanges(from old: FolderViewOverrides, defaults: [ViewDefaults]) -> FolderViewOverrides {
+        let before = FolderViewSettings(own: old, defaults: defaults)
+        let after = FolderViewSettings(own: self, defaults: defaults)
+        var result = self
+        if after.layout == before.layout { result.layout = old.layout }
+        // A key and its direction are one choice.
+        if after.sortKey == before.sortKey, after.sortAscending == before.sortAscending {
+            result.sortKey = old.sortKey
+            result.sortAscending = old.sortAscending
+        }
+        if after.thumbnailSize == before.thumbnailSize { result.thumbnailSize = old.thumbnailSize }
+        if after.textSize == before.textSize { result.textSize = old.textSize }
+        if after.iconSize == before.iconSize { result.iconSize = old.iconSize }
+        if after.useRelativeDates == before.useRelativeDates { result.useRelativeDates = old.useRelativeDates }
+        if after.showIconPreview == before.showIconPreview { result.showIconPreview = old.showIconPreview }
+        if after.calculateAllSizes == before.calculateAllSizes { result.calculateAllSizes = old.calculateAllSizes }
+        for column in ListColumn.allCases {
+            let id = column.rawValue
+            var entry = result.columns[id] ?? ColumnOverride()
+            if after.column(column)?.isVisible == before.column(column)?.isVisible { entry.visible = old.columns[id]?.visible }
+            if after.column(column)?.width == before.column(column)?.width { entry.width = old.columns[id]?.width }
+            result.columns[id] = entry
+        }
+        if after.columns.map(\.column) == before.columns.map(\.column) { result.columnOrder = old.columnOrder }
+        return result
+    }
+
     mutating func setColumn(_ column: ListColumn, visible: Bool) {
         columns[column.rawValue, default: ColumnOverride()].visible = visible
     }

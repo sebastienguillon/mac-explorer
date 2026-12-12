@@ -21,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// Folder sizes, shared by every window (two windows on one folder share its walk). None
     /// while running tests: they make their own.
     private(set) var sizes: FolderSizeService?
+    /// Settings follow folders renamed on FAT and exFAT volumes (rule B18). None in tests, and
+    /// none with a store kept in memory.
+    private(set) var feeds: ListedVolumeFeeds?
 
     // MARK: Launch
 
@@ -31,6 +34,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             NSWorkspace.shared.notificationCenter.addObserver(
                 self, selector: #selector(volumesDidChange(_:)), name: notice, object: nil)
         }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(volumeDidRename(_:)), name: NSWorkspace.didRenameVolumeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(didWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
         NSApp.mainMenu = MainMenu.build()
         if AppEnvironment.isRunningTests || AppEnvironment.isScripted {
             NSApp.setActivationPolicy(.accessory)
@@ -41,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             sizes = FolderSizeService(
                 cache: SQLiteSizeCache.open(in: AppEnvironment.cacheDirectory()), volatileCache: MemorySizeCache(),
                 feed: FSEventsChangeFeed())
+            startFeeds()
         }
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowDidBecomeMain(_:)), name: NSWindow.didBecomeMainNotification, object: nil)
@@ -54,6 +62,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// known/critic-cost-and-simplicity, `05-vfs.out`].
     @objc private func volumesDidChange(_ notification: Notification) {
         FolderSpelling.forgetAll()
+        // Then the feeds: a new volume gets one, a volume gone stops its own.
+        if notification.name == NSWorkspace.didMountNotification {
+            feeds?.volumeMounted()
+        } else {
+            let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
+            feeds?.volumeUnmounted(at: url.map(FolderIdentity.fileSystemPath))
+        }
+    }
+
+    /// A renamed volume has a new mount point: its feed starts again (from its history).
+    @objc private func volumeDidRename(_ notification: Notification) {
+        let old = notification.userInfo?[NSWorkspace.oldVolumeURLUserInfoKey] as? URL
+        let new = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
+        feeds?.volumeRenamed(from: old.map(FolderIdentity.fileSystemPath), to: new.map(FolderIdentity.fileSystemPath))
+    }
+
+    /// After a sleep a volume may have gone and come back as another device.
+    @objc private func didWake(_ notification: Notification) {
+        feeds?.woke()
+    }
+
+    /// Rule B18, with a store kept in a file. A scripted run follows only the volumes inside
+    /// `-MXFeedRoot`, and none without it.
+    private func startFeeds() {
+        guard let store, store.databaseFile != nil else { return }
+        let scripted = AppEnvironment.isScripted
+        let root = AppEnvironment.feedRoot
+        let feeds = ListedVolumeFeeds(
+            store: store, admits: { ListedVolumeFeeds.admits($0, scripted: scripted, feedRoot: root) },
+            flushWindows: { [weak store] volume, mount in
+                guard let store else { return }
+                BrowserWindowController.followNow(on: volume, mount: mount, in: store)
+            })
+        self.feeds = feeds
+        feeds.start()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -77,6 +120,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// after (§4.6), and the last-used dates still waiting for their batch.
     func applicationWillTerminate(_ notification: Notification) {
         sizes?.flush()
+        // Pending events are dropped: nothing about them is stored.
+        feeds?.stop()
     }
 
     /// Size walks keep one descriptor per level of the folder being listed, several walks at a
@@ -105,12 +150,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// `terminate(_:)` must come from the run loop (the Quit menu item, a quit Apple event), not
     /// from inside a main-queue item such as a main-actor task: that loop cannot run main-actor
     /// work then, and the app would hang (see `ScriptRunner.quit`).
+    ///
+    /// The feeds of FAT and exFAT volumes keep in memory the rows windows' moves displaced, and
+    /// the renames not yet planned: the app quits once they are placed, at most
+    /// `ListedVolumeFeeds.quitWait` seconds later (follow re-check R6). Their streams first hand
+    /// over the events fseventsd still holds.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let store, store.isWritingBatch else { return .terminateNow }
-        if AppEnvironment.isScripted { ScriptRunner.say("quit: waiting for the settings batch to end") }
+        let batch = store?.isWritingBatch == true
+        let feedWork = feeds?.flushForQuit() == true
+        guard batch || feedWork else { return .terminateNow }
+        if batch, AppEnvironment.isScripted { ScriptRunner.say("quit: waiting for the settings batch to end") }
         Task {
-            await store.waitUntilBatchesEnd()
-            if AppEnvironment.isScripted { ScriptRunner.say("quit: settings batch ended, queued choices written") }
+            if batch, let store {
+                await store.waitUntilBatchesEnd()
+                if AppEnvironment.isScripted { ScriptRunner.say("quit: settings batch ended, queued choices written") }
+            }
+            if let feeds {
+                await feeds.finish(within: ListedVolumeFeeds.quitWait)
+                if AppEnvironment.isScripted { ScriptRunner.say("quit: feeds finished") }
+            }
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

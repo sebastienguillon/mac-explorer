@@ -31,6 +31,9 @@ nonisolated final class WalkRegistry: Sendable {
     }
 
     private let state = Mutex(State())
+    /// Told of each approval (`cancelWalks`), on the approving thread: the feeds hold their
+    /// plans (`ListedVolumeFeeds`).
+    private let goingObservers = Mutex<[@Sendable (String) -> Void]>([])
 
     /// How long a volume whose unmount was approved stops the walks that start on it, unless it
     /// is settled sooner (`volumeSettled`): by then the unmount has been tried.
@@ -74,6 +77,12 @@ nonisolated final class WalkRegistry: Sendable {
         entry?.group.leave()
     }
 
+    /// `observer` is told the mount path of each volume whose unmount is approved, on the
+    /// approving thread, before the walks there are waited for.
+    func observeGoing(_ observer: @escaping @Sendable (String) -> Void) {
+        goingObservers.withLock { $0.append(observer) }
+    }
+
     /// Tests: whether walks starting at or below `path` are stopped as they start.
     func isGoing(_ path: String) -> Bool {
         let path = FolderPath.normalised(path)
@@ -96,6 +105,7 @@ nonisolated final class WalkRegistry: Sendable {
             return state.entries.values.filter { FolderPath.isAtOrInside($0.path, volume) }
         }
         for entry in matching { entry.cancel.set() }
+        for observer in goingObservers.withLock({ $0 }) { observer(volume) }
         let deadline = DispatchTime.now() + timeout
         for entry in matching { _ = entry.group.wait(timeout: deadline) }
         return matching.count

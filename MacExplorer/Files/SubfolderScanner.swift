@@ -24,6 +24,9 @@ nonisolated struct SubfolderTarget: Sendable, Equatable {
     /// without a mark there is not shown to be the target's (`SettingsBatchWriter.apply`). The
     /// scan tells it from its own listings, and says yes for a listing it could not read whole.
     var listedAlike = false
+    /// On a listed volume, the folder's birth time (`fstat`, seconds): with `madeFor`, the stamp
+    /// the feed proves a row by (schema 6). Nil elsewhere.
+    var birth: Double? = nil
 }
 
 nonisolated struct SubfolderScan: Sendable {
@@ -267,7 +270,8 @@ nonisolated enum SubfolderScanner {
                 path: relative, inode: persistent ? UInt64(info.st_ino) : nil,
                 parentInode: persistent ? folder.parentInode : nil, name: FolderPath.lastComponent(of: relative),
                 madeFor: mark(ofInode: UInt64(info.st_ino), listed: listed),
-                listedAlike: listed && folder.listedAlike)
+                listedAlike: listed && folder.listedAlike,
+                birth: listed ? FolderIdentity.birth(info, at: folder.absolutePath) : nil)
 
         var children: [Pending] = []
         var skipped: [ProtectedLocations.Root] = []

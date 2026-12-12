@@ -1191,7 +1191,7 @@ struct MadeForTests {
 
         let store = try openStore()
         let file = try file()
-        #expect(try file.strings("PRAGMA user_version") == ["5"])
+        #expect(try file.strings("PRAGMA user_version") == ["8"])
         #expect(
             try file.table("SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('folder_views') WHERE cid = 8")
                 == [["made_for", "INTEGER", "0", "NULL"]])
@@ -1214,7 +1214,7 @@ struct MadeForTests {
         let elsewhere = try Scratch()
         try FolderSettingsStore(databaseURL: elsewhere.databaseURL).close()
         let fresh = try File(elsewhere.databaseURL)
-        #expect(try fresh.strings("PRAGMA user_version") == ["5"])
+        #expect(try fresh.strings("PRAGMA user_version") == ["8"])
         #expect(try fresh.strings("SELECT name FROM pragma_table_info('folder_views') WHERE cid = 8") == ["made_for"])
         try scratch.makeFolder("t/X")
         let memory = try FolderSettingsStore(databaseURL: nil)
@@ -1303,7 +1303,7 @@ struct MadeForTests {
             AND inode IS NULL AND settings = '\(thumbnails)'
             """)
         ok("DELETE FROM folder_views WHERE volume = '\(v)' AND path = '\(key("t/Y/s"))' AND inode IS NULL AND settings = '\(text15)'")
-        #expect(try file.strings("PRAGMA user_version") == ["5"])
+        #expect(try file.strings("PRAGMA user_version") == ["8"])
 
         // This build, on the file the older one wrote to: the moved row is by path once more.
         try scratch.move("t/X", to: "t/Y")

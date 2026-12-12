@@ -62,6 +62,13 @@ nonisolated enum FolderPath {
         return result
     }
 
+    /// Inside a Trash: the home Trash, a volume's .Trashes, iCloud Drive's .Trash. Also for the
+    /// settings store's volume-relative paths: the windows and the feed both leave a folder put
+    /// in a Trash to the rules of Put Back.
+    static func isInTrash(_ path: String) -> Bool {
+        path.split(separator: "/").contains { $0 == ".Trash" || $0 == ".Trashes" }
+    }
+
     /// `path` is `ancestor` or below it, byte for byte and by whole components: "/a/bc" is not
     /// inside "/a/b". Both are expected to be normalised. Also used for the settings store's
     /// volume-relative paths ("a/b", "" for the volume's root), which never end in "/".

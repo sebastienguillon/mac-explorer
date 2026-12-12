@@ -147,10 +147,10 @@ struct CFixTests {
     // MARK: Trash and windows
 
     @Test func trashesAreRecognisedByPathComponent() {
-        #expect(BrowserWindowController.isInTrash("/Users/me/.Trash/Photos"))
-        #expect(BrowserWindowController.isInTrash("/Volumes/USB/.Trashes/501/Photos"))
-        #expect(!BrowserWindowController.isInTrash("/Users/me/.Trashed photos"))
-        #expect(!BrowserWindowController.isInTrash("/Volumes/USB/Photos"))
+        #expect(FolderPath.isInTrash("/Users/me/.Trash/Photos"))
+        #expect(FolderPath.isInTrash("/Volumes/USB/.Trashes/501/Photos"))
+        #expect(!FolderPath.isInTrash("/Users/me/.Trashed photos"))
+        #expect(!FolderPath.isInTrash("/Volumes/USB/Photos"))
     }
 
     @Test func cascadedWindowStaysOnScreen() {

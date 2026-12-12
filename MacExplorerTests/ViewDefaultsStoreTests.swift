@@ -294,7 +294,7 @@ struct ViewDefaultsStoreTests {
         #expect(store.storedFolderCount == 2)
 
         let connection = try Connection(scratch.databaseURL)
-        #expect(connection.strings("PRAGMA user_version") == ["5"])
+        #expect(connection.strings("PRAGMA user_version") == ["8"])
         #expect(connection.strings("SELECT name FROM sqlite_master WHERE name = 'view_defaults'") == ["view_defaults"])
         #expect(connection.strings("PRAGMA auto_vacuum") == ["2"])
         #expect(connection.strings("PRAGMA journal_mode") == ["wal"])
@@ -334,7 +334,7 @@ struct ViewDefaultsStoreTests {
         let store = try openStore()
         #expect(ContinuousClock.now - start < .seconds(1))
         #expect(store.appDefaults.list.textSize == 15)
-        #expect(other.strings("PRAGMA user_version") == ["5"])
+        #expect(other.strings("PRAGMA user_version") == ["8"])
     }
 
     /// Two copies of the app open a version-4 file at the same moment (an installed copy and a
@@ -388,7 +388,7 @@ struct ViewDefaultsStoreTests {
         finished.wait()
         #expect(failure == nil, "the store did not open: \(String(describing: failure))")
         let connection = try Connection(scratch.databaseURL)
-        #expect(connection.strings("PRAGMA user_version") == ["5"])
+        #expect(connection.strings("PRAGMA user_version") == ["8"])
         #expect(connection.strings("SELECT count(*) FROM pragma_table_info('folder_views') WHERE name = 'made_for'") == ["1"])
     }
 
@@ -401,7 +401,8 @@ struct ViewDefaultsStoreTests {
             let sql = """
                 PRAGMA journal_mode=WAL;
                 CREATE TABLE folder_views(id INTEGER PRIMARY KEY, volume TEXT NOT NULL, inode INTEGER, path TEXT NOT NULL,
-                    settings TEXT NOT NULL, updated REAL NOT NULL, parent INTEGER, name TEXT, made_for INTEGER);
+                    settings TEXT NOT NULL, updated REAL NOT NULL, parent INTEGER, name TEXT, made_for INTEGER,
+                    made_for_birth REAL, made_for_offset INTEGER, made_for_gone REAL, made_for_gone_inode INTEGER);
                 CREATE UNIQUE INDEX folder_views_folder ON folder_views(volume, inode) WHERE inode IS NOT NULL;
                 CREATE UNIQUE INDEX folder_views_path_only ON folder_views(volume, path) WHERE inode IS NULL;
                 CREATE INDEX folder_views_path ON folder_views(volume, path);
@@ -411,7 +412,7 @@ struct ViewDefaultsStoreTests {
                 INSERT INTO folder_views(volume, inode, path, settings, updated, name) VALUES
                     ('\(folder.key.volume)', \(Int64(bitPattern: folder.inode)), '\(folder.key.path)', '{"layout":"thumbnails"}', 1, 'A');
                 INSERT INTO view_defaults VALUES ('list', '{"textSize":12}', 1);
-                PRAGMA user_version = 5;
+                PRAGMA user_version = 8;
                 """
             #expect(connection.execute(sql) == SQLITE_OK)
             #expect(connection.strings("PRAGMA auto_vacuum") == ["0"])

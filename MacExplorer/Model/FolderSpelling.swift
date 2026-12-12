@@ -110,6 +110,54 @@ nonisolated enum FolderSpelling {
         spelling(ofRelative: relative, belowMount: root).key
     }
 
+    /// `keyPath`, with each parent read at most once per `memo`: a feed's plan or early marking
+    /// asks for many folders of one parent, and a pass per folder made a plan of 3,000
+    /// subfolders of one folder take 26 s on FAT32 [measured: `mxspike-fm-plantime.sh`]. A
+    /// folder the memo's listing does not name exactly once is asked as `keyPath` asks it, with
+    /// its second pass. Nothing is remembered in the table: the memo lives for one plan. Nil
+    /// `memo`: `keyPath(ofRelative:belowMount:)`.
+    static func keyPath(ofRelative relative: String, belowMount root: String, memo: ListingMemo?) -> String {
+        guard let memo else { return keyPath(ofRelative: relative, belowMount: root) }
+        if relative.isEmpty { return "" }
+        // As in `spelling`, one more name at each turn.
+        var path = Array(root.utf8) + [0]
+        guard let mount = status(at: path) else { return relative }
+        let given = Array(relative.utf8)
+        var parent = UInt64(mount.st_ino)
+        var key: [UInt8] = []
+        key.reserveCapacity(given.count)
+
+        for component in given.split(separator: slash, omittingEmptySubsequences: false) {
+            if component.startIndex > given.startIndex { key.append(slash) }
+            if component.isEmpty { continue }
+            let parentLength = path.count - 1
+            path.removeLast()
+            if path.last != slash { path.append(slash) }
+            path.append(contentsOf: component)
+            path.append(0)
+            guard let info = status(at: path), info.st_mode & S_IFMT == S_IFDIR, info.st_dev == mount.st_dev else {
+                key.append(contentsOf: given[component.startIndex...])
+                break
+            }
+            let child = UInt64(info.st_ino)
+            let entry = Entry(device: mount.st_dev, parent: parent, child: child)
+            let directory = Array(path[..<parentLength]) + [0]
+            var listed: [UInt8]?
+            if !FolderIdentity.isRealInode(child) {
+                listed = nil
+            } else if let names = memo.folderNames(of: child, in: directory), names.count == 1 {
+                // The rule of `listedName`: a name other than the bytes given, that opens this folder.
+                let candidate = names[0]
+                listed = candidate.elementsEqual(component) || !isUsable(candidate, in: directory, for: entry) ? nil : candidate
+            } else {
+                listed = listedName(of: entry, givenAs: component, in: path[..<parentLength]).name
+            }
+            if let listed { key.append(contentsOf: listed) } else { key.append(contentsOf: component) }
+            parent = child
+        }
+        return String(decoding: key, as: UTF8.self)
+    }
+
     /// `keyPath`, with what the pass behind each name told of it (`Looks`, one level per name,
     /// none from the first name that is not a folder of `root`'s volume on): what a window
     /// keeps on the folders it holds. The same passes, remembered the same way.
@@ -180,6 +228,21 @@ nonisolated enum FolderSpelling {
     /// neither used nor changed: a wrong "no" kept in memory would give the wrong folder's
     /// choices, and the question is asked only when a row without a mark is about to be given.
     static func isListedAlike(relative: String, belowMount root: String) -> Bool {
+        isListedAlike(relative: relative, belowMount: root) { listsAlike($0, in: $1) }
+    }
+
+    /// `isListedAlike`, with each parent read at most once per `memo`: early marking (rule B17)
+    /// asks for every row of a volume, many in one parent. Only this question uses the memo;
+    /// `keyPath` stays the one function that spells keys (rule A5). Nil `memo`: one pass per
+    /// name, as `isListedAlike(relative:belowMount:)`.
+    static func isListedAlike(relative: String, belowMount root: String, memo: ListingMemo?) -> Bool {
+        guard let memo else { return isListedAlike(relative: relative, belowMount: root) }
+        return isListedAlike(relative: relative, belowMount: root) { memo.listsAlike($0, in: $1) }
+    }
+
+    private static func isListedAlike(
+        relative: String, belowMount root: String, alike: (UInt64, [UInt8]) -> Bool
+    ) -> Bool {
         let names = Array(relative.utf8).split(separator: slash)
         if names.isEmpty { return false }
         // The path as given, one more name at each turn, as in `keyPath`.
@@ -194,7 +257,7 @@ nonisolated enum FolderSpelling {
             guard let info = status(at: path), info.st_mode & S_IFMT == S_IFDIR, info.st_dev == mount.st_dev else {
                 return false
             }
-            if listsAlike(UInt64(info.st_ino), in: Array(path[..<parentLength]) + [0]) { return true }
+            if alike(UInt64(info.st_ino), Array(path[..<parentLength]) + [0]) { return true }
         }
         return false
     }
@@ -322,43 +385,58 @@ nonisolated enum FolderSpelling {
     /// - no folder entry has its inode: the listing was read while the folder was renamed or
     ///   moved, or the volume numbers its entries otherwise.
     private static func listsAlike(_ child: UInt64, in directory: [UInt8]) -> Bool {
+        #if DEBUG
+            state.withLock { state in
+                if pthread_main_np() != 0 { state.alikePassCount += 1 }
+            }
+        #endif
+        var names: [(name: [UInt8], inode: UInt64)] = []
+        guard eachFolderEntry(in: directory, { name, inode, _ in names.append((name, inode)) }) else { return true }
+        return listsAlike(child, among: names)
+    }
+
+    /// `listsAlike`, on a parent's folder entries already read.
+    fileprivate static func listsAlike(_ child: UInt64, among entries: [(name: [UInt8], inode: UInt64)]) -> Bool {
         let identifies = FolderIdentity.isRealInode(child)
         var own: Set<[UInt8]> = []
         var once: Set<[UInt8]> = []
         var twice: Set<[UInt8]> = []
-        func add(_ name: [UInt8], inode: UInt64) {
-            if isDot(name) { return }
+        for (name, inode) in entries where !isDot(name) {
             if inode == child { own.insert(name) }
             if !once.insert(name).inserted { twice.insert(name) }
         }
-        var answer: Bool { identifies && !own.isEmpty ? own.contains(where: twice.contains) : !twice.isEmpty }
+        return identifies && !own.isEmpty ? own.contains(where: twice.contains) : !twice.isEmpty
+    }
 
+    /// Reads all of `directory` (bytes ending with a zero) and gives each entry that is or may
+    /// be a folder: one of no known type could be (`isDirectory` false). False when it cannot be
+    /// read to its end.
+    fileprivate static func eachFolderEntry(
+        in directory: [UInt8], _ body: (_ name: [UInt8], _ inode: UInt64, _ isDirectory: Bool) -> Void
+    ) -> Bool {
         #if DEBUG
-            let model = state.withLock { state in
-                if pthread_main_np() != 0 { state.alikePassCount += 1 }
-                return state.listing
-            }
+            let model = state.withLock { $0.listing }
             if let entries = model?(String(decoding: directory.dropLast(), as: UTF8.self)) {
-                for entry in entries where entry.isDirectory { add(entry.name, inode: entry.inode) }
-                return answer
+                for entry in entries where entry.isDirectory { body(entry.name, entry.inode, true) }
+                return true
             }
         #endif
         let stream = directory.withUnsafeBufferPointer { bytes in
             bytes.withMemoryRebound(to: CChar.self) { opendir($0.baseAddress) }
         }
-        guard let stream else { return true }
+        guard let stream else { return false }
         defer { closedir(stream) }
         // The name is read where it is, by its length, as in `pass`.
-        guard let nameOffset = MemoryLayout<dirent>.offset(of: \.d_name) else { return true }
+        guard let nameOffset = MemoryLayout<dirent>.offset(of: \.d_name) else { return false }
         while true {
             errno = 0
-            guard let record = readdir(stream) else { return errno == 0 ? answer : true }
-            // An entry of no known type could be a folder.
+            guard let record = readdir(stream) else { return errno == 0 }
             let type = record.pointee.d_type
             guard type == UInt8(DT_DIR) || type == UInt8(DT_UNKNOWN) else { continue }
             let length = Int(record.pointee.d_namlen)
-            let name = Array(UnsafeRawBufferPointer(start: UnsafeRawPointer(record) + nameOffset, count: length))
-            add(name, inode: record.pointee.d_ino)
+            body(
+                Array(UnsafeRawBufferPointer(start: UnsafeRawPointer(record) + nameOffset, count: length)), record.pointee.d_ino,
+                type == UInt8(DT_DIR))
         }
     }
 
@@ -451,7 +529,7 @@ nonisolated enum FolderSpelling {
     /// kqueue wakes it at once; the main thread may be busy for a moment. A folder made again
     /// later than this after the departure, before the window looked, is refused the choices:
     /// a loss, never another folder's choices.
-    private static let noteDelay = 1.0
+    static let noteDelay = 1.0
 
     /// How coarse the birth times of the volume holding `directory` (bytes ending with a zero)
     /// are, in seconds. They are cut down to the step: on FAT a folder's birth time was up to
@@ -459,7 +537,7 @@ nonisolated enum FolderSpelling {
     /// `mxspike-birth.sh`, FAT16, FAT32 and exFAT images]. When the volume cannot be asked,
     /// FAT's step: it may be FAT, where the fine step takes a folder made again for one made
     /// before the folder left.
-    private static func birthTimeStep(of directory: [UInt8]) -> Double {
+    static func birthTimeStep(of directory: [UInt8]) -> Double {
         var volume = statfs()
         let read = directory.withUnsafeBufferPointer { bytes in
             bytes.withMemoryRebound(to: CChar.self) { statfs($0.baseAddress, &volume) }
@@ -497,7 +575,7 @@ nonisolated enum FolderSpelling {
         }
     }
 
-    private static func isDot<Name: Collection<UInt8>>(_ name: Name) -> Bool {
+    fileprivate static func isDot<Name: Collection<UInt8>>(_ name: Name) -> Bool {
         name.elementsEqual([UInt8(ascii: ".")]) || name.elementsEqual([UInt8(ascii: "."), UInt8(ascii: ".")])
     }
 
@@ -534,4 +612,57 @@ nonisolated enum FolderSpelling {
         /// Tests: `birthTimeStep` of the volume holding `path`.
         static func birthTimeStepForTesting(of path: String) -> Double { birthTimeStep(of: Array(path.utf8) + [0]) }
     #endif
+}
+
+/// The parents a plan or early marking has read (rules B17, B18): each parent's folder entries,
+/// read once per run instead of once per folder, kept by inode with the names listed twice. Used
+/// on one queue at a time. A parent that cannot be read to its end is remembered as such: every
+/// folder in it counts as listed alike, and its names are asked with a pass of their own.
+nonisolated final class ListingMemo: @unchecked Sendable {
+    private struct Listing {
+        /// The names of the entries with each inode, folders or of no known type, "." and ".." left out.
+        var names: [UInt64: [[UInt8]]] = [:]
+        /// The same, folders only: the names `keyPath` can give.
+        var folders: [UInt64: [[UInt8]]] = [:]
+        /// The names more than one entry carries.
+        var twice: Set<[UInt8]> = []
+    }
+
+    private var parents: [[UInt8]: Listing?] = [:]
+    #if DEBUG
+        /// Tests: the parents read so far.
+        private(set) var readsForTesting = 0
+    #endif
+
+    init() {}
+
+    private func listing(of directory: [UInt8]) -> Listing? {
+        if let known = parents[directory] { return known }
+        #if DEBUG
+            readsForTesting += 1
+        #endif
+        var listing = Listing()
+        var once: Set<[UInt8]> = []
+        let read = FolderSpelling.eachFolderEntry(in: directory) { name, inode, isDirectory in
+            if FolderSpelling.isDot(name) { return }
+            listing.names[inode, default: []].append(name)
+            if isDirectory { listing.folders[inode, default: []].append(name) }
+            if !once.insert(name).inserted { listing.twice.insert(name) }
+        }
+        parents[directory] = .some(read ? listing : nil)
+        return read ? listing : nil
+    }
+
+    /// `FolderSpelling.listsAlike`, the parent read at most once: the same answer from the same
+    /// entries, without going over them again for each folder.
+    func listsAlike(_ child: UInt64, in directory: [UInt8]) -> Bool {
+        guard let listing = listing(of: directory) else { return true }
+        let own = listing.names[child] ?? []
+        return FolderIdentity.isRealInode(child) && !own.isEmpty ? own.contains(where: listing.twice.contains) : !listing.twice.isEmpty
+    }
+
+    /// The names `directory` lists for the folder with this inode (nil: it cannot be read to its end).
+    func folderNames(of child: UInt64, in directory: [UInt8]) -> [[UInt8]]? {
+        listing(of: directory).map { $0.folders[child] ?? [] }
+    }
 }

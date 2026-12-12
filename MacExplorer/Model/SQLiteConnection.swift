@@ -17,10 +17,12 @@ nonisolated final class SQLiteConnection: @unchecked Sendable {
     private var statements: [String: OpaquePointer] = [:]
 
     /// Opens the database file at `path` (it must exist unless `create`), in WAL mode with a
-    /// busy timeout.
-    init(path: String, create: Bool = false, busyTimeoutMilliseconds: Int32 = 5000) throws {
+    /// busy timeout. `readOnly`: a reader beside the store's own connection (the feed's plans,
+    /// rule B18). In WAL mode it never waits for a writer, and it cannot write by mistake.
+    init(path: String, create: Bool = false, readOnly: Bool = false, busyTimeoutMilliseconds: Int32 = 5000) throws {
         var handle: OpaquePointer?
-        let code = sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0), nil)
+        let mode = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0)
+        let code = sqlite3_open_v2(path, &handle, mode, nil)
         guard code == SQLITE_OK, let handle else {
             let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "cannot allocate"
             sqlite3_close(handle)
@@ -29,8 +31,21 @@ nonisolated final class SQLiteConnection: @unchecked Sendable {
         self.handle = handle
         ownsHandle = true
         sqlite3_busy_timeout(handle, busyTimeoutMilliseconds)
+        Self.addFunctions(handle)
+        // The file is in WAL mode already: the store's connection set it.
+        if readOnly { return }
         try execute("PRAGMA journal_mode=WAL")
         try execute("PRAGMA synchronous=NORMAL")
+    }
+
+    /// `mx_utc_offset()`: the Mac's UTC offset now, in seconds east of UTC
+    /// (`FolderIdentity.utcOffsetNow`). A birth recorded is kept with it (`made_for_offset`), and
+    /// a kept birth is compared with one read now through it (`FolderIdentity.birthAllowsSQL`).
+    /// Not deterministic: it changes with the time zone.
+    static func addFunctions(_ handle: OpaquePointer) {
+        sqlite3_create_function_v2(
+            handle, "mx_utc_offset", 0, SQLITE_UTF8, nil,
+            { context, _, _ in sqlite3_result_int64(context, Int64(FolderIdentity.utcOffsetNow())) }, nil, nil, nil)
     }
 
     /// Uses an open connection without taking it over.
@@ -131,6 +146,14 @@ nonisolated final class SQLiteConnection: @unchecked Sendable {
 
     func bind(_ statement: OpaquePointer, _ index: Int32, _ value: Double) {
         sqlite3_bind_double(statement, index, value)
+    }
+
+    func bind(_ statement: OpaquePointer, _ index: Int32, _ value: Double?) {
+        if let value {
+            sqlite3_bind_double(statement, index, value)
+        } else {
+            sqlite3_bind_null(statement, index)
+        }
     }
 
     func text(_ statement: OpaquePointer, _ column: Int32) -> String {

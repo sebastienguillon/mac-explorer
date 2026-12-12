@@ -78,7 +78,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private var paneExpansion: (height: CGFloat, until: ContinuousClock.Instant)?
 
     /// Every browser window, so that windows on a volume whose settings are keyed by path can
-    /// follow a rename together (`followPathKeyedMoves`).
+    /// follow a rename together (`followNow`).
     private static let openControllers = NSHashTable<BrowserWindowController>.weakObjects()
 
     /// What a scripted run would have shown in an alert (offscreen windows show none).
@@ -419,13 +419,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             seen.own.map({ !Self.sameKey($0, folder) }) == true
                 || seen.above.contains(where: { !Self.sameKey($0.move.old, $0.move.new) })
         {
-            Self.followPathKeyedMoves(on: folder.key.volume, mount: folder.volumeRootPath, in: store)
+            Self.followNow(on: folder.key.volume, mount: folder.volumeRootPath, in: store)
             if self.folder != folder { return }
         }
         if Self.isDirectory(folder.url) { return showFolderAtItsPath(folder) }
         if let path = held.place(of: held.shown) {
             // Moved to a Trash, it is gone as far as this window is concerned.
-            if Self.isInTrash(path) && !Self.isInTrash(folder.path) { return showNearestEnclosingFolder(of: folder) }
+            if FolderPath.isInTrash(path) && !FolderPath.isInTrash(folder.path) { return showNearestEnclosingFolder(of: folder) }
             if let identity = resolve(URL(fileURLWithPath: path, isDirectory: true)) {
                 // Back at its path since it was looked for there, or moved.
                 if Self.sameKey(identity, folder) { return showFolderAtItsPath(folder) }
@@ -434,7 +434,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
         if scheduleFolderCheck() { return }
         // Looked for long enough: the folder as it appears now, as a single look took it.
-        if let path = held.descriptorPath(of: held.shown), !Self.isInTrash(path) || Self.isInTrash(folder.path),
+        if let path = held.descriptorPath(of: held.shown), !FolderPath.isInTrash(path) || FolderPath.isInTrash(folder.path),
             let identity = resolve(URL(fileURLWithPath: path, isDirectory: true)),
             Self.isDirectory(identity.url)
         {
@@ -460,7 +460,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private func showFolderAtItsPath(_ folder: FolderIdentity) {
         let found = resolve(folder.url)
         if let identity = replacement(found, of: folder) { return show(identity, selecting: currentSelection) }
-        // The same folder, by key and inode: equal to `folder`, with this look's passes.
+        // The same folder, by key and inode (and birth, on a FAT or exFAT volume): equal to
+        // `folder`, with this look's passes.
         let looked = found ?? folder
         if held.stamp(at: folder.path) != nil && !held.holds(held.shown, at: folder.path) {
             watch(looked)
@@ -518,14 +519,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         var above: [(held: FolderAncestry.Held, move: FolderAncestry.Move)] = []
         var trashed: [FolderAncestry.Held] = []
         if let shown = held.shown, let path = held.place(of: shown) {
-            if !Self.isInTrash(path) || Self.isInTrash(folder.path) {
+            if !FolderPath.isInTrash(path) || FolderPath.isInTrash(folder.path) {
                 own = resolve(URL(fileURLWithPath: path, isDirectory: true)).flatMap { $0.key.volume == folder.key.volume ? $0 : nil }
             } else {
                 trashed.append(shown)
             }
         }
         for placed in held.placed(above: folder) {
-            if !Self.isInTrash(placed.move.new.path) || Self.isInTrash(placed.move.old.path) {
+            if !FolderPath.isInTrash(placed.move.new.path) || FolderPath.isInTrash(placed.move.old.path) {
                 above.append(placed)
             } else {
                 trashed.append(placed.held)
@@ -592,7 +593,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// of it: its inode and when it was last seen there (`FolderSettingsStore.Departure`, rule
     /// B15). Whether the volume is one is told by the window's own folder: the identities of
     /// the folders above were built without looking (`FolderAncestry.placed`).
-    private static func followPathKeyedMoves(on volume: String, mount: String, in store: FolderSettingsStore) {
+    ///
+    /// The feed (rule B18) asks this before each plan, so the rows it reads are where the
+    /// windows put them.
+    static func followNow(on volume: String, mount: String, in store: FolderSettingsStore) {
         let seen = openControllers.allObjects.compactMap {
             window -> (
                 window: BrowserWindowController, old: FolderIdentity, new: FolderIdentity?,
@@ -639,11 +643,20 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// that it reads and stores through its own identity. Left on the identity of the folder that
     /// stood there, the window could store nothing for it (`FolderSettingsStore.set` writes
     /// nothing through an identity whose folder was replaced).
+    ///
+    /// On a FAT or exFAT volume the inode alone does not prove the folder (rule (a) of the follow
+    /// round's fix pass): FAT gives a folder made again where one was deleted the deleted one's
+    /// inode, with another birth. Kept on the gone folder's identity, the window wrote its later
+    /// choices for that folder, and the store, comparing births, refused them to the folder made
+    /// again [`RemadeWhileShownTests`; the opt-in remade-while-shown test on FAT32 and FAT16].
     private func replacement(_ found: FolderIdentity?, of folder: FolderIdentity) -> FolderIdentity? {
         guard let identity = found, Self.isDirectory(identity.url) else { return nil }
         let same =
             Self.sameKey(identity, folder)
             && (identity.inode == folder.inode || !(folder.supportsPersistentIDs || folder.keyedByListing))
+            && (!folder.keyedByListing
+                || FolderIdentity.birthAllows(
+                    identity.birth, keptAt: identity.birthOffset, folder.birth, keptAt: folder.birthOffset))
         return same ? nil : identity
     }
 
@@ -651,11 +664,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// Unicode normalisation.
     private static func sameKey(_ a: FolderIdentity, _ b: FolderIdentity) -> Bool {
         a.key.volume == b.key.volume && a.key.path.utf8.elementsEqual(b.key.path.utf8)
-    }
-
-    /// Inside a Trash: the home Trash, a volume's .Trashes, iCloud Drive's .Trash.
-    static func isInTrash(_ path: String) -> Bool {
-        path.split(separator: "/").contains { $0 == ".Trash" || $0 == ".Trashes" }
     }
 
     private static func isDirectory(_ url: URL) -> Bool {
@@ -779,10 +787,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     // MARK: The folder's view settings
 
     /// A choice the user made for this folder: recorded for the folder only (in every window,
-    /// from now on), then shown. A change that leaves the record as it was writes nothing.
+    /// from now on), then shown. Only what changes what the folder shows is recorded: a pick of
+    /// the value shown writes nothing.
     func userChanged(_ change: @escaping (inout FolderViewOverrides) -> Void) {
         guard let folder else { return }
-        store.update(folder, change)
+        store.userChose(folder, change)
         applyStoredSettings()
     }
 
@@ -1202,7 +1211,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     func fileArea(_ area: FileAreaViewController, userChoseThumbnailSize size: Double) {
         guard let folder else { return }
-        store.update(folder) { $0.thumbnailSize = size }
+        // Compared with what the store resolves: the file area already shows `size`.
+        store.userChose(folder) { $0.thumbnailSize = size }
     }
 
     func fileArea(_ area: FileAreaViewController, open nodes: [FileNode]) {
