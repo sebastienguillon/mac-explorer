@@ -541,12 +541,12 @@
         }
       }
     },
-    "Copy the current folder or selected item path to the clipboard": {
+    "Copy this folder’s path to the clipboard": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copier le chemin du dossier actuel ou de la sélection dans le presse-papiers"
+            "value": "Copier le chemin de ce dossier dans le presse-papiers"
           }
         }
       }

@@ -1,15 +1,20 @@
 import AppKit
 
-/// Editable path bar spanning the top of the content area. Return navigates; Escape reverts.
+/// Editable path bar spanning the top of the content area, with the Copy Path button on its
+/// left. Return navigates; Escape reverts.
 final class PathRowViewController: NSSplitViewItemAccessoryViewController, NSTextFieldDelegate {
     var onSubmit: ((String) -> Void)?
     var onCancel: (() -> Void)?
+    /// The Copy Path button was pressed: copy the path this row shows.
+    var onCopyPath: (() -> Void)?
 
     let field: NSTextField = PathField(string: "")
+    let copyButton = NSButton()
 
     var path = "" {
         didSet {
             if field.currentEditor() == nil { field.stringValue = path }
+            copyButton.isEnabled = !path.isEmpty
         }
     }
 
@@ -25,14 +30,35 @@ final class PathRowViewController: NSSplitViewItemAccessoryViewController, NSTex
         field.setAccessibilityLabel(String(localized: "Path"))
         field.translatesAutoresizingMaskIntoConstraints = false
         field.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+
+        let title = String(localized: "Copy Path")
+        copyButton.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: title)
+        copyButton.imagePosition = .imageOnly
+        copyButton.bezelStyle = .accessoryBarAction
+        copyButton.toolTip = String(localized: "Copy this folder’s path to the clipboard")
+        copyButton.setAccessibilityLabel(title)
+        copyButton.target = self
+        copyButton.action = #selector(copyPressed(_:))
+        copyButton.isEnabled = !path.isEmpty
+        copyButton.translatesAutoresizingMaskIntoConstraints = false
+        copyButton.setContentHuggingPriority(.required, for: .horizontal)
+        copyButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        host.addSubview(copyButton)
         host.addSubview(field)
         NSLayoutConstraint.activate([
-            field.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 8),
+            copyButton.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 8),
+            copyButton.centerYAnchor.constraint(equalTo: host.centerYAnchor),
+            field.leadingAnchor.constraint(equalTo: copyButton.trailingAnchor, constant: 6),
             field.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -8),
             field.centerYAnchor.constraint(equalTo: host.centerYAnchor),
             host.heightAnchor.constraint(equalToConstant: 36),
         ])
         view = host
+    }
+
+    @objc private func copyPressed(_ sender: Any?) {
+        onCopyPath?()
     }
 
     func focus() {

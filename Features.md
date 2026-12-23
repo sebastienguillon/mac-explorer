@@ -36,7 +36,7 @@ Finder's rules do not work. Here:
 ## Path
 
 - Editable path
-- Copy Path button next to the path, on its left (not built yet: the button is in the toolbar today)
+- Copy Path button next to the path, on its left
 
 ## Toolbar
 

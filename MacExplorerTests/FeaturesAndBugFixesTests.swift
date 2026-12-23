@@ -24,7 +24,7 @@ struct FeaturesAndBugFixesTests {
         #expect(controller.sidebarItem.minimumThickness == 140)
     }
 
-    @Test func toolbarIncludesOpenInTerminalAndCopyPathItems() throws {
+    @Test func toolbarHoldsOpenInTerminalAndCopyPathSitsLeftOfThePath() throws {
         let store = try FolderSettingsStore(databaseURL: nil)
         let controller = BrowserWindowController(store: store, preferences: AppPreferences(), offscreen: true)
         defer { controller.close() }
@@ -33,8 +33,20 @@ struct FeaturesAndBugFixesTests {
         #expect(ids.contains(BrowserToolbar.navigation))
         #expect(ids.contains(BrowserToolbar.layout))
         #expect(ids.contains(BrowserToolbar.terminal))
-        #expect(ids.contains(BrowserToolbar.copyPath))
         #expect(ids.contains(BrowserToolbar.preview))
+        // Copy Path left the toolbar for the path row. A toolbar layout saved by an earlier
+        // build may still name it: the toolbar has nothing to offer for it and skips it.
+        let retired = NSToolbarItem.Identifier("mx.copypath")
+        #expect(!ids.contains(retired))
+        let delegate = try #require(toolbar.delegate)
+        #expect(delegate.toolbar?(toolbar, itemForItemIdentifier: retired, willBeInsertedIntoToolbar: true) == nil)
+
+        let row = controller.pathRow
+        row.view.layoutSubtreeIfNeeded()
+        #expect(row.copyButton.superview === row.field.superview)
+        #expect(row.copyButton.frame.width > 0)
+        #expect(row.copyButton.frame.maxX <= row.field.frame.minX)
+        #expect(!row.copyButton.isEnabled)  // no folder shown yet
     }
 
     @Test func defaultTerminalPreferenceAndLauncherDiscovery() throws {
@@ -90,7 +102,7 @@ struct FeaturesAndBugFixesTests {
         #expect(bgSelectors.contains(#selector(BrowserWindowController.copyPathToClipboard(_:))))
     }
 
-    @Test func copyPathToolbarActionCopiesSelectionOrCurrentFolder() async throws {
+    @Test func copyPathCopiesSelectionOrCurrentFolderAndTheButtonCopiesThePathShown() async throws {
         let dir = try scratch.makeFolder("cp")
         let file = try scratch.makeFile("cp/alpha.txt", bytes: 3)
         let pb = NSPasteboard.withUniqueName()
@@ -111,6 +123,12 @@ struct FeaturesAndBugFixesTests {
         controller.fileArea.select(names: ["alpha.txt"])
         controller.copyPathToClipboard(nil)
         #expect(pb.string(forType: .string) == FolderIdentity.canonicalPath(of: file))
+
+        // The button next to the path copies the path it sits next to, selection or not.
+        #expect(controller.pathRow.copyButton.isEnabled)
+        controller.pathRow.copyButton.performClick(nil)
+        #expect(pb.string(forType: .string) == controller.folder?.path)
+        #expect(pb.string(forType: .string) == controller.pathRow.field.stringValue)
     }
 
     @Test func inlineRenameWorksInBothListAndThumbnailViews() async throws {

@@ -188,6 +188,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         sidebar.onSelect = { [weak self] url in self?.sidebarChose(url) }
         pathRow.onSubmit = { [weak self] text in self?.goToTypedPath(text) }
         pathRow.onCancel = { [weak self] in self?.focusFiles() }
+        pathRow.onCopyPath = { [weak self] in self?.copyShownPath() }
 
         previewCollapseObservation = previewItem.observe(\.isCollapsed, options: [.new]) { [weak self] _, change in
             MainActor.assumeIsolated {
@@ -746,8 +747,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
     }
 
-    /// Toolbar button, context menu, and `⌥⌘C`: copies the path(s) of clicked/selected items, or
-    /// the current folder's path when nothing is selected.
+    /// The button next to the path: copies the path shown there, whatever is selected.
+    func copyShownPath() {
+        guard let folder else { return NSSound.beep() }
+        if let operations {
+            operations.clipboard.copyPaths([folder.url])
+        } else {
+            FileClipboard().copyPaths([folder.url])
+        }
+        fileArea.showTemporaryStatus(String(localized: "Copied path to clipboard"))
+    }
+
+    /// Context menu and `⌥⌘C`: copies the path(s) of clicked/selected items, or the current
+    /// folder's path when nothing is selected.
     @objc func copyPathToClipboard(_ sender: Any?) {
         let urls: [URL]
         if let menuItem = sender as? NSMenuItem,
@@ -1331,7 +1343,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         switch item.itemIdentifier {
-        case BrowserToolbar.terminal, BrowserToolbar.copyPath:
+        case BrowserToolbar.terminal:
             return folder != nil
         default:
             return true

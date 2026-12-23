@@ -1,12 +1,11 @@
 import AppKit
 
-/// Browser window toolbar: Back/Forward, layout switcher, Open in Terminal, Copy Path, and
-/// Preview toggle, all fully customizable via Customize Toolbar….
+/// Browser window toolbar: Back/Forward, layout switcher, Open in Terminal and Preview toggle,
+/// all fully customizable via Customize Toolbar…. (Copy Path sits next to the path, in the row below.)
 final class BrowserToolbar: NSObject, NSToolbarDelegate {
     static let navigation = NSToolbarItem.Identifier("mx.navigation")
     static let layout = NSToolbarItem.Identifier("mx.layout")
     static let terminal = NSToolbarItem.Identifier("mx.terminal")
-    static let copyPath = NSToolbarItem.Identifier("mx.copypath")
     static let preview = NSToolbarItem.Identifier("mx.preview")
 
     let toolbar = NSToolbar(identifier: "BrowserToolbar")
@@ -45,7 +44,6 @@ final class BrowserToolbar: NSObject, NSToolbarDelegate {
             Self.layout,
             .space,
             Self.terminal,
-            Self.copyPath,
             Self.preview,
         ]
     }
@@ -55,7 +53,6 @@ final class BrowserToolbar: NSObject, NSToolbarDelegate {
             Self.navigation,
             Self.layout,
             Self.terminal,
-            Self.copyPath,
             Self.preview,
             .space,
             .flexibleSpace,
@@ -109,16 +106,6 @@ final class BrowserToolbar: NSObject, NSToolbarDelegate {
             item.isBordered = true
             return item
 
-        case Self.copyPath:
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            item.image = symbol("doc.on.clipboard")
-            item.label = String(localized: "Copy Path")
-            item.paletteLabel = item.label
-            item.toolTip = String(localized: "Copy the current folder or selected item path to the clipboard")
-            item.action = #selector(BrowserWindowController.copyPathToClipboard(_:))
-            item.isBordered = true
-            return item
-
         case Self.preview:
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.image = symbol("sidebar.right")
@@ -130,6 +117,8 @@ final class BrowserToolbar: NSObject, NSToolbarDelegate {
             return item
 
         default:
+            // Unknown identifiers are skipped: a layout saved by an earlier build may still
+            // name the Copy Path item this toolbar used to have.
             return nil
         }
     }
