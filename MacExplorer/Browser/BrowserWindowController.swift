@@ -1381,7 +1381,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             return !textEditorIsActive && operations != nil && hasTargetNodes(for: menuItem)
         case #selector(paste(_:)), #selector(moveItemsHere(_:)):
             operations?.clipboard.syncWithPasteboard()
+            // One copy or move at a time: Paste comes back when the one under way is over.
             return !textEditorIsActive && folder != nil && (operations?.clipboard.hasFiles == true)
+                && operations?.isTransferring != true
         case #selector(openInTerminal(_:)), #selector(copyPathToClipboard(_:)), #selector(revealInFinder(_:)):
             return folder != nil || hasTargetNodes(for: menuItem)
         default:

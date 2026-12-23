@@ -11,6 +11,16 @@
         }
       }
     },
+    "%@ of %@": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ sur %2$@"
+          }
+        }
+      }
+    },
     "%lld folders couldn’t be read.": {
       "localizations": {
         "en": {
@@ -227,6 +237,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "À propos de %@"
+          }
+        }
+      }
+    },
+    "An incomplete copy was left behind because it couldn’t be removed.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Une copie incomplète est restée en place car elle n’a pas pu être supprimée."
           }
         }
       }
@@ -527,6 +547,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Copier le chemin du dossier actuel ou de la sélection dans le presse-papiers"
+          }
+        }
+      }
+    },
+    "Copying %lld items…": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copie de %lld éléments…"
+          }
+        }
+      }
+    },
+    "Copying “%@”…": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copie de « %@ »…"
           }
         }
       }
@@ -1042,6 +1082,26 @@
         }
       }
     },
+    "Moving %lld items…": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Déplacement de %lld éléments…"
+          }
+        }
+      }
+    },
+    "Moving “%@”…": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Déplacement de « %@ »…"
+          }
+        }
+      }
+    },
     "Music": {
       "localizations": {
         "fr": {
@@ -1258,6 +1318,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Rétablir"
+          }
+        }
+      }
+    },
+    "Redo couldn’t be completed.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le rétablissement n’a pas pu être terminé."
+          }
+        }
+      }
+    },
+    "Redoing…": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rétablissement…"
           }
         }
       }
@@ -1543,6 +1623,16 @@
         }
       }
     },
+    "The item changed before it could be deleted.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’élément a changé avant d’avoir pu être supprimé."
+          }
+        }
+      }
+    },
     "The item changed before it could be renamed.": {
       "localizations": {
         "fr": {
@@ -1569,6 +1659,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "L’élément n’a pas pu être placé dans la corbeille."
+          }
+        }
+      }
+    },
+    "The item it replaced is in the Trash.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’élément qu’il a remplacé se trouve dans la corbeille."
+          }
+        }
+      }
+    },
+    "The item that was being replaced is in the Trash.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’élément qui devait être remplacé se trouve dans la corbeille."
           }
         }
       }
@@ -1653,6 +1763,16 @@
         }
       }
     },
+    "This is a volume, not a folder, so it can’t be moved or renamed here.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "C’est un volume et non un dossier : il ne peut donc être ni déplacé ni renommé ici."
+          }
+        }
+      }
+    },
     "This item will be deleted immediately. You can’t undo this action.": {
       "localizations": {
         "fr": {
@@ -1709,6 +1829,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Annuler"
+          }
+        }
+      }
+    },
+    "Undo couldn’t be completed.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’annulation n’a pas pu être terminée."
+          }
+        }
+      }
+    },
+    "Undoing…": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Annulation…"
           }
         }
       }
@@ -1923,6 +2063,16 @@
         }
       }
     },
+    "“%@” can’t be found.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » est introuvable."
+          }
+        }
+      }
+    },
     "“%@” can’t be moved because macOS requires it.": {
       "localizations": {
         "fr": {
@@ -1973,6 +2123,16 @@
         }
       }
     },
+    "“%@” can’t be replaced by an item it contains.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » ne peut pas être remplacé par un élément qu’il contient."
+          }
+        }
+      }
+    },
     "“%@” couldn’t be copied.": {
       "localizations": {
         "fr": {
@@ -2003,6 +2163,16 @@
         }
       }
     },
+    "“%@” couldn’t be put back because an item with the same name is in the way.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » n’a pas pu être remis en place car un élément du même nom occupe son emplacement."
+          }
+        }
+      }
+    },
     "“%@” couldn’t be renamed.": {
       "localizations": {
         "fr": {
@@ -2023,12 +2193,62 @@
         }
       }
     },
+    "“%@” has changed since, so it was left alone.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » a été modifié depuis et n’a donc pas été touché."
+          }
+        }
+      }
+    },
+    "“%@” is no longer in the Trash.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » n’est plus dans la corbeille."
+          }
+        }
+      }
+    },
     "“%@” is reserved by macOS and can’t be used.": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
             "value": "« %@ » est réservé par macOS et ne peut pas être utilisé."
+          }
+        }
+      }
+    },
+    "“%@” was copied, but the original couldn’t be removed.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » a été copié, mais l’original n’a pas pu être supprimé."
+          }
+        }
+      }
+    },
+    "“%@”: %@": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %1$@ » : %2$@"
+          }
+        }
+      }
+    },
+    "…and %lld more.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "… et %lld de plus."
           }
         }
       }

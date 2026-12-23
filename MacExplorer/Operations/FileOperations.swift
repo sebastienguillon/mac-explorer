@@ -3,35 +3,73 @@ import Darwin
 import Foundation
 import os
 
-/// Abstraction over macOS Finder/Workspace file APIs so tests never touch real `~/.Trash` or
-/// trigger system UI, while production builds lean directly on native `NSWorkspace` & `FileManager`.
+/// What the system did with a batch of items. It can succeed for some and fail for others, so
+/// both parts are always reported.
+nonisolated struct BackendResult: Sendable {
+    /// Original location → new location, for each item the system handled.
+    var urls: [URL: URL] = [:]
+    /// Set when some or all of the items failed.
+    var error: (any Error)?
+
+    /// Looked up by path as well: the system may hand back a folder's URL with a trailing slash.
+    func result(for original: URL) -> URL? {
+        if let exact = urls[original] { return exact }
+        let path = original.path
+        return urls.first { $0.key.path == path }?.value
+    }
+
+    /// The same result, keyed by the URLs that were asked for. The system answers with its own
+    /// spelling of each (a trailing slash on a folder, a link in the path resolved), and an
+    /// answer that is not recognised would leave an item moved with nobody knowing where.
+    func keyed(by requested: [URL]) -> BackendResult {
+        func spelling(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
+        var unmatched = urls
+        var keyed: [URL: URL] = [:]
+        for url in requested {
+            let match =
+                unmatched.first { $0.key == url } ?? unmatched.first { $0.key.path == url.path }
+                ?? unmatched.first { spelling($0.key) == spelling(url) }
+            if let match {
+                keyed[url] = match.value
+                unmatched[match.key] = nil
+            }
+        }
+        // One asked for and one answered: it is that one, however it is spelled.
+        if requested.count == 1, keyed.isEmpty, unmatched.count == 1, let only = unmatched.first {
+            keyed[requested[0]] = only.value
+            unmatched = [:]
+        }
+        for (original, moved) in unmatched {
+            Log.files.error(
+                "The system reported an item this app did not ask about: \(original.path, privacy: .public) → \(moved.path, privacy: .public)")
+        }
+        return BackendResult(urls: keyed, error: error)
+    }
+}
+
+/// Abstraction over macOS Finder/Workspace file APIs so tests can run without the real `~/.Trash`
+/// or system UI, while production builds lean directly on native `NSWorkspace` & `FileManager`.
 nonisolated protocol FileOperationBackend: Sendable {
-    func recycle(_ urls: [URL]) async throws -> [URL: URL]
-    func duplicate(_ urls: [URL]) async throws -> [URL: URL]
+    func recycle(_ urls: [URL]) async -> BackendResult
+    func duplicate(_ urls: [URL]) async -> BackendResult
     @MainActor func revealInFinder(_ urls: [URL])
 }
 
 nonisolated struct MacOSFileBackend: FileOperationBackend {
-    func recycle(_ urls: [URL]) async throws -> [URL: URL] {
-        try await withCheckedThrowingContinuation { continuation in
+    func recycle(_ urls: [URL]) async -> BackendResult {
+        guard !urls.isEmpty else { return BackendResult() }
+        return await withCheckedContinuation { continuation in
             NSWorkspace.shared.recycle(urls) { newURLs, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: newURLs)
-                }
+                continuation.resume(returning: BackendResult(urls: newURLs, error: error).keyed(by: urls))
             }
         }
     }
 
-    func duplicate(_ urls: [URL]) async throws -> [URL: URL] {
-        try await withCheckedThrowingContinuation { continuation in
+    func duplicate(_ urls: [URL]) async -> BackendResult {
+        guard !urls.isEmpty else { return BackendResult() }
+        return await withCheckedContinuation { continuation in
             NSWorkspace.shared.duplicate(urls) { newURLs, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: newURLs)
-                }
+                continuation.resume(returning: BackendResult(urls: newURLs, error: error).keyed(by: urls))
             }
         }
     }
@@ -54,13 +92,16 @@ struct ConflictDecision: Equatable, Sendable {
     let applyToAll: Bool
 }
 
-/// Lean, reliable native macOS file-operations layer built on `NSWorkspace` and `FileManager`.
+/// Lean native macOS file-operations layer built on `NSWorkspace`, `FileManager` and `copyfile`.
 ///
-/// - Move to Trash → `NSWorkspace.shared.recycle` (native sound, cross-volume Trash, Finder Put Back)
+/// - Move to Trash → `NSWorkspace.shared.recycle` (native sound, cross-volume Trash)
 /// - Duplicate → `NSWorkspace.shared.duplicate` (native copy naming & APFS copy-on-write clones)
-/// - New Folder / New File / Rename / Copy / Move / Delete Immediately → `FileManager.default` off
-///   the main thread with safe non-destructive conflict resolution (Replace recycles old item first)
-///   and `Reveal in Finder` fallback when permissions/locks refuse an action.
+/// - Copy / Move → `FileTransfer` (`copyfile`, as `FileManager` uses, with progress and Stop)
+/// - New Folder / New File / Rename / Delete Immediately → `FileManager.default` off the main thread
+///
+/// Nothing here overwrites or deletes to make room. Replace sends the existing item to the Trash
+/// and Undo brings it back. Whatever Undo or Redo cannot do is said in an alert, never skipped
+/// in silence.
 @MainActor final class FileOperations {
     /// Posted whenever an operation mutates one or more folders.
     /// `userInfo`: `"folders": [String]`, `"select": [String]` (optional), `"targetFolder": String` (optional).
@@ -77,7 +118,20 @@ struct ConflictDecision: Equatable, Sendable {
     private let backend: FileOperationBackend
     private let workerQueue = DispatchQueue(
         label: "com.sebastienguillon.MacExplorer.fileops", qos: .userInitiated)
+    /// Copies and moves get their own queue: a long one must not hold up a rename elsewhere.
+    private let transferQueue = DispatchQueue(
+        label: "com.sebastienguillon.MacExplorer.fileops.transfer", qos: .userInitiated, attributes: .concurrent)
     private var undoChain: Task<Void, Never>?
+    /// The paste under way, if any.
+    private var runningPaste: Task<[URL], Never>?
+    /// Undo and redo steps whose file work has not finished yet.
+    private var pendingUndoWork = 0
+
+    /// True while a paste, or the file work of an undo or redo, is under way. Only one of
+    /// those runs at a time: two at once could each take the other's half-made copy for an
+    /// item of the user's. A paste asked for meanwhile is refused rather than queued, so that
+    /// nothing is pasted later than, or other than, what was asked for.
+    var isTransferring: Bool { runningPaste != nil || pendingUndoWork > 0 }
 
     #if DEBUG
         func waitForPendingUndoWork() async {
@@ -90,6 +144,8 @@ struct ConflictDecision: Equatable, Sendable {
     var confirmLeadingDot: (@MainActor (NSWindow?) async -> Bool)?
     var resolveConflict: (@MainActor (String, Int, NSWindow?) async -> ConflictDecision)?
     var presentError: (@MainActor (String, String?, [URL], NSWindow?) async -> Void)?
+    /// Called as a paste starts copying or moving, with its progress and Stop flag.
+    var transferWillBegin: (@MainActor (TransferSession) -> Void)?
 
     init(
         clipboard: FileClipboard = FileClipboard(),
@@ -113,6 +169,10 @@ struct ConflictDecision: Equatable, Sendable {
 
         let home = FolderPath.normalised(FolderIdentity.canonicalPath(of: FileManager.default.homeDirectoryForCurrentUser) ?? NSHomeDirectory()).lowercased()
         if normal == "/" || normal == home || normal == home + "/.trash" { return true }
+
+        // A mounted volume, wherever it is mounted: renaming, moving or trashing it would act
+        // on the whole volume.
+        if FileTransfer.isMountPoint(url) { return true }
 
         let protectedHomeChildren = [
             "desktop", "documents", "downloads", "movies", "music", "pictures",
@@ -155,6 +215,34 @@ struct ConflictDecision: Equatable, Sendable {
     private nonisolated static func itemExists(at url: URL) -> Bool {
         var info = stat()
         return lstat(url.path, &info) == 0
+    }
+
+    private nonisolated static func identity(at url: URL) -> FileIdentity? {
+        FileIdentity(url)
+    }
+
+    /// What Undo holds on to, so that it only ever acts on the item the original action
+    /// touched and not on whatever has since taken its name or its place in the Trash.
+    private nonisolated enum Mark: Equatable, Sendable {
+        /// The item's lasting number on its volume (APFS, HFS+).
+        case item(FileIdentity)
+        /// FAT and exFAT give items no lasting number: an empty file gets a new one at every
+        /// rename. There the path is all there is to go by.
+        case pathOnly
+
+        func isStill(at url: URL) -> Bool {
+            switch self {
+            case .item(let identity): return FileIdentity(url) == identity
+            case .pathOnly: return FileIdentity(url) != nil
+            }
+        }
+    }
+
+    /// The mark of the item now at `url`, or nil if nothing is there.
+    private nonisolated static func mark(at url: URL) -> Mark? {
+        guard let identity = FileIdentity(url) else { return nil }
+        let volume = try? url.deletingLastPathComponent().resourceValues(forKeys: [.volumeSupportsPersistentIDsKey])
+        return volume?.volumeSupportsPersistentIDs == false ? .pathOnly : .item(identity)
     }
 
     nonisolated static func nextAvailableURL(in folder: URL, base: String, extension ext: String? = nil) -> URL {
@@ -221,7 +309,7 @@ struct ConflictDecision: Equatable, Sendable {
                 try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
                 return target
             }
-            registerUndoForCreation(url: created, isFolder: true, actionName: String(localized: "New Folder"))
+            registerCreation(of: [created], actionName: String(localized: "New Folder"))
             notifyChanged(folders: [folder], select: [created.lastPathComponent], targetFolder: folder)
             return created
         } catch {
@@ -257,7 +345,7 @@ struct ConflictDecision: Equatable, Sendable {
                 }
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(EEXIST))
             }
-            registerUndoForCreation(url: created, isFolder: false, actionName: String(localized: "New File"))
+            registerCreation(of: [created], actionName: String(localized: "New File"))
             notifyChanged(folders: [folder], select: [created.lastPathComponent], targetFolder: folder)
             return created
         } catch {
@@ -308,9 +396,11 @@ struct ConflictDecision: Equatable, Sendable {
             let destination = folder.appendingPathComponent(diskName)
             do {
                 try await onWorker {
-                    try Self.performSafeRename(from: url, expectedFileID: expectedFileID, to: destination)
+                    try Self.moveWithoutReplacing(from: url, expectedFileID: expectedFileID, to: destination)
                 }
-                registerUndoForRename(from: url, to: destination)
+                let record = UndoRecord(actionName: String(localized: "Rename"))
+                record.moves = [MoveSlot(from: url, to: destination, mark: Self.mark(at: destination))]
+                register(record)
                 notifyChanged(folders: [folder], select: [destination.lastPathComponent], targetFolder: folder)
                 return destination
             } catch {
@@ -326,7 +416,12 @@ struct ConflictDecision: Equatable, Sendable {
         }
     }
 
-    private nonisolated static func performSafeRename(from source: URL, expectedFileID: UInt64?, to destination: URL) throws {
+    /// Moves or renames `source` to `destination` only if nothing else is there. The one
+    /// existing item allowed at the destination is `source` itself, when just the case of its
+    /// name changes.
+    private nonisolated static func moveWithoutReplacing(
+        from source: URL, expectedFileID: UInt64? = nil, to destination: URL, progress: TransferProgress? = nil
+    ) throws {
         var srcInfo = stat()
         guard lstat(source.path, &srcInfo) == 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
@@ -337,13 +432,13 @@ struct ConflictDecision: Equatable, Sendable {
                 userInfo: [NSLocalizedDescriptionKey: String(localized: "The item changed before it could be renamed.")])
         }
 
-        // Check whether destination already exists as a *different* item.
         var dstInfo = stat()
         if lstat(destination.path, &dstInfo) == 0 {
             let isSameItem = (dstInfo.st_dev == srcInfo.st_dev && dstInfo.st_ino == srcInfo.st_ino)
+            let isSameFolder = source.deletingLastPathComponent().path == destination.deletingLastPathComponent().path
             let isCaseOnlyChange =
                 source.lastPathComponent.caseInsensitiveCompare(destination.lastPathComponent) == .orderedSame
-            guard isSameItem && isCaseOnlyChange else {
+            guard isSameItem && isSameFolder && isCaseOnlyChange else {
                 throw NSError(
                     domain: NSCocoaErrorDomain, code: NSFileWriteFileExistsError,
                     userInfo: [
@@ -353,7 +448,7 @@ struct ConflictDecision: Equatable, Sendable {
             }
         }
 
-        try FileManager.default.moveItem(at: source, to: destination)
+        try FileTransfer.move(from: source, to: destination, progress: progress)
     }
 
     // MARK: Move to Trash (NSWorkspace.recycle) & Delete Immediately (FileManager.removeItem)
@@ -368,21 +463,33 @@ struct ConflictDecision: Equatable, Sendable {
             return []
         }
 
-        let affectedFolders = Array(Set(urls.map { $0.deletingLastPathComponent() }))
-        do {
-            let trashedMap = try await backend.recycle(urls)
-            clipboard.syncWithPasteboard()
-            registerUndoForTrash(trashedMap: trashedMap)
-            notifyChanged(folders: affectedFolders, select: nil, targetFolder: nil)
-            return Array(trashedMap.keys)
-        } catch {
+        let result = await backend.recycle(urls)
+        clipboard.syncWithPasteboard()
+
+        // The system can trash some items and fail on others: what went is undoable either way.
+        let record = UndoRecord(actionName: String(localized: "Move to Trash"))
+        var gone: [URL] = []
+        var left: [URL] = []
+        for url in urls {
+            if let inTrash = result.result(for: url) {
+                record.trashed.append(TrashSlot(home: url, inTrash: inTrash, mark: Self.mark(at: inTrash)))
+                gone.append(url)
+            } else {
+                left.append(url)
+            }
+        }
+        if !gone.isEmpty {
+            register(record)
+            notifyChanged(folders: Array(Set(gone.map { $0.deletingLastPathComponent() })), select: nil, targetFolder: nil)
+        }
+        if !left.isEmpty {
             await showError(
                 message: String(localized: "The item couldn’t be moved to the Trash."),
-                detail: error.localizedDescription,
-                revealURLs: urls,
+                detail: result.error?.localizedDescription,
+                revealURLs: left,
                 window: window)
-            return []
         }
+        return gone
     }
 
     @discardableResult
@@ -395,6 +502,9 @@ struct ConflictDecision: Equatable, Sendable {
             return []
         }
 
+        // What the user is shown is what gets deleted: an item swapped for another while the
+        // question is on screen is left alone.
+        let asked = urls.map { (url: $0, identity: Self.identity(at: $0)) }
         let confirmed = await askPermanentDelete(urls, window: window)
         guard confirmed else { return [] }
 
@@ -402,9 +512,14 @@ struct ConflictDecision: Equatable, Sendable {
         var deleted: [URL] = []
         var firstError: (URL, Error)?
 
-        for url in urls {
+        for (url, identity) in asked {
             do {
                 try await onWorker {
+                    guard let identity, Self.identity(at: url) == identity else {
+                        throw NSError(
+                            domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError,
+                            userInfo: [NSLocalizedDescriptionKey: String(localized: "The item changed before it could be deleted.")])
+                    }
                     // Never strip ACLs or user locks; let macOS enforce item permissions cleanly.
                     try FileManager.default.removeItem(at: url)
                 }
@@ -432,37 +547,43 @@ struct ConflictDecision: Equatable, Sendable {
     @discardableResult
     func duplicate(_ urls: [URL], window: NSWindow?) async -> [URL] {
         guard !urls.isEmpty else { return [] }
-        let affectedFolders = Array(Set(urls.map { $0.deletingLastPathComponent() }))
-        do {
-            let duplicatedMap = try await backend.duplicate(urls)
-            let created = Array(duplicatedMap.values)
-            if !created.isEmpty {
-                registerUndoForCopies(created, actionName: String(localized: "Duplicate"))
-                let primaryFolder = affectedFolders.first
-                notifyChanged(
-                    folders: affectedFolders,
-                    select: created.map(\.lastPathComponent),
-                    targetFolder: primaryFolder)
-            }
-            return created
-        } catch {
+        let result = await backend.duplicate(urls)
+        let created = urls.compactMap { result.result(for: $0) }
+        if !created.isEmpty {
+            registerCreation(of: created, actionName: String(localized: "Duplicate"))
+            let folders = Array(Set(created.map { $0.deletingLastPathComponent() }))
+            notifyChanged(folders: folders, select: created.map(\.lastPathComponent), targetFolder: folders.first)
+        }
+        if result.error != nil || created.count < urls.count {
             await showError(
                 message: String(localized: "The item couldn’t be duplicated."),
-                detail: error.localizedDescription,
-                revealURLs: urls,
+                detail: result.error?.localizedDescription,
+                revealURLs: urls.filter { result.result(for: $0) == nil },
                 window: window)
-            return []
         }
+        return created
     }
 
     // MARK: Paste (Copy or Windows-like Cut/Move)
 
     @discardableResult
     func paste(into destinationFolder: URL, forceMove: Bool = false, window: NSWindow?) async -> [URL] {
+        guard !isTransferring else { return [] }
+        let paste = Task { @MainActor in
+            await self.performPaste(into: destinationFolder, forceMove: forceMove, window: window)
+        }
+        runningPaste = paste
+        let produced = await paste.value
+        runningPaste = nil
+        return produced
+    }
+
+    private func performPaste(into destinationFolder: URL, forceMove: Bool, window: NSWindow?) async -> [URL] {
         clipboard.syncWithPasteboard()
         let sources = clipboard.fileURLs()
         guard !sources.isEmpty else { return [] }
         let moving = forceMove || clipboard.isCutMode
+        let clipboardVersion = clipboard.changeCount
 
         let destCanonical = FolderIdentity.canonicalPath(of: destinationFolder) ?? destinationFolder.path
 
@@ -486,18 +607,25 @@ struct ConflictDecision: Equatable, Sendable {
             return await duplicate(sources, window: window)
         }
 
+        let record = UndoRecord(actionName: moving ? String(localized: "Move") : String(localized: "Copy"))
         var produced: [URL] = []
-        var movedPairs: [(from: URL, to: URL)] = []
-        var copiedURLs: [URL] = []
         var affectedFolders: Set<URL> = [destinationFolder]
         var rememberedConflict: ConflictChoice?
+        /// A failed copy could not remove what it had made: the folder still has to refresh.
+        var leftPartialCopy = false
 
-        for (index, source) in sources.enumerated() {
+        let session = TransferSession(title: Self.transferTitle(moving: moving, sources: sources), window: window)
+        transferWillBegin?(session)
+        measure(sources, moving: moving, into: destinationFolder, for: session)
+
+        items: for (index, source) in sources.enumerated() {
+            if session.cancel.isSet { break }
             let remaining = sources.count - index - 1
             let srcCanonical = FolderIdentity.canonicalPath(of: source) ?? source.path
 
             // Prevent copying or moving a folder into itself.
             if FolderPath.isAtOrInsideCaseInsensitive(destCanonical, srcCanonical) {
+                session.hide()
                 await showError(
                     message: String(localized: "“\(source.lastPathComponent)” can’t be pasted inside itself."),
                     detail: nil, revealURLs: [], window: window)
@@ -507,6 +635,8 @@ struct ConflictDecision: Equatable, Sendable {
             let srcParent = source.deletingLastPathComponent()
             let srcParentCanonical = FolderIdentity.canonicalPath(of: srcParent) ?? srcParent.path
             var targetURL = destinationFolder.appendingPathComponent(source.lastPathComponent)
+            /// The item Replace moved out of the way, to put back if the paste then fails.
+            var replaced: TrashSlot?
 
             if srcParentCanonical == destCanonical {
                 if moving { continue }
@@ -516,6 +646,7 @@ struct ConflictDecision: Equatable, Sendable {
                 if let rememberedConflict {
                     choice = rememberedConflict
                 } else {
+                    session.hide()
                     let decision = await askConflict(name: source.lastPathComponent, remaining: remaining, window: window)
                     choice = decision.choice
                     if decision.applyToAll { rememberedConflict = choice }
@@ -523,95 +654,150 @@ struct ConflictDecision: Equatable, Sendable {
 
                 switch choice {
                 case .stop:
-                    if !produced.isEmpty {
-                        finishPaste(
-                            moving: moving, movedPairs: movedPairs, copiedURLs: copiedURLs,
-                            affectedFolders: Array(affectedFolders), destinationFolder: destinationFolder,
-                            produced: produced)
-                    }
-                    return produced
+                    break items
                 case .skip:
                     continue
                 case .keepBoth:
                     targetURL = Self.keepBothURL(for: targetURL)
                 case .replace:
                     if Self.isProtectedItem(targetURL) {
+                        session.hide()
                         await showError(
                             message: String(localized: "“\(targetURL.lastPathComponent)” can’t be replaced because macOS requires it."),
                             detail: nil, revealURLs: [], window: window)
                         continue
                     }
-                    // Safe Replace: recycle existing item to Trash first via NSWorkspace, never blind delete.
-                    do {
-                        _ = try await backend.recycle([targetURL])
-                    } catch {
+                    // A folder can't be replaced by something it contains: sending the folder
+                    // to the Trash would take the item being pasted along with it.
+                    let targetCanonical = FolderIdentity.canonicalPath(of: targetURL) ?? targetURL.path
+                    if FolderPath.isAtOrInsideCaseInsensitive(srcCanonical, targetCanonical) {
+                        session.hide()
+                        await showError(
+                            message: String(localized: "“\(targetURL.lastPathComponent)” can’t be replaced by an item it contains."),
+                            detail: nil, revealURLs: [], window: window)
+                        continue
+                    }
+                    // Safe Replace: the existing item goes to the Trash, never straight to deletion.
+                    let mark = Self.mark(at: targetURL)
+                    let outcome = await backend.recycle([targetURL])
+                    guard let inTrash = outcome.result(for: targetURL) else {
+                        session.hide()
                         await showError(
                             message: String(localized: "“\(targetURL.lastPathComponent)” couldn’t be replaced."),
-                            detail: error.localizedDescription,
+                            detail: outcome.error?.localizedDescription,
                             revealURLs: [targetURL],
                             window: window)
                         continue
                     }
+                    replaced = TrashSlot(home: targetURL, inTrash: inTrash, mark: mark)
                 }
             }
 
+            session.show()
             do {
                 let finalTarget = targetURL
-                try await onWorker {
+                let progress = session.progress
+                let cancel = session.cancel
+                try await run(on: transferQueue) {
                     if moving {
-                        try FileManager.default.moveItem(at: source, to: finalTarget)
+                        try FileTransfer.move(from: source, to: finalTarget, progress: progress, cancel: cancel)
                     } else {
-                        try FileManager.default.copyItem(at: source, to: finalTarget)
+                        try FileTransfer.copy(from: source, to: finalTarget, progress: progress, cancel: cancel)
                     }
                 }
                 produced.append(finalTarget)
+                if let replaced { record.trashed.append(replaced) }
                 if moving {
-                    movedPairs.append((from: source, to: finalTarget))
+                    record.moves.append(MoveSlot(from: source, to: finalTarget, mark: Self.mark(at: finalTarget)))
                     affectedFolders.insert(srcParent)
                 } else {
-                    copiedURLs.append(finalTarget)
+                    record.created.append(TrashSlot(home: finalTarget, inTrash: nil, mark: Self.mark(at: finalTarget)))
                 }
+            } catch let error as FileTransfer.SourceNotRemoved {
+                // The item is complete at its destination; only the clean-up of the original
+                // failed, and may have stopped half-way. No Undo is offered for this item:
+                // it would send what may be the only complete copy to the Trash.
+                session.hide()
+                produced.append(targetURL)
+                affectedFolders.insert(srcParent)
+                var detail = error.localizedDescription
+                if replaced != nil {
+                    detail += "\n" + String(localized: "The item it replaced is in the Trash.")
+                }
+                await showError(
+                    message: String(localized: "“\(source.lastPathComponent)” was copied, but the original couldn’t be removed."),
+                    detail: detail,
+                    revealURLs: [source],
+                    window: window)
+                break
             } catch {
+                session.hide()
+                let stopped = FileTransfer.isCancellation(error)
+                var notes: [String] = stopped ? [] : [error.localizedDescription]
+                var reveal = [source]
+                // Nothing was pasted for this item, so the item Replace displaced goes back.
+                if let replaced, let failure = await putBack(replaced) {
+                    notes += [failure, String(localized: "The item that was being replaced is in the Trash.")]
+                }
+                if let left = error as? FileTransfer.PartialCopyLeft {
+                    notes.append(String(localized: "An incomplete copy was left behind because it couldn’t be removed."))
+                    reveal = [left.partial]
+                    leftPartialCopy = true
+                }
+                // A Stop that cleaned up after itself needs no message.
+                if stopped && notes.isEmpty { break }
                 await showError(
                     message: moving
                         ? String(localized: "“\(source.lastPathComponent)” couldn’t be moved.")
                         : String(localized: "“\(source.lastPathComponent)” couldn’t be copied."),
-                    detail: error.localizedDescription,
-                    revealURLs: [source],
+                    detail: notes.joined(separator: "\n"),
+                    revealURLs: reveal,
                     window: window)
                 break
             }
         }
 
-        if moving && !movedPairs.isEmpty {
-            clipboard.cancelCut()
+        session.finish()
+        if moving {
+            if record.moves.count == sources.count {
+                // Everything on the clipboard has been moved away from where it says.
+                clipboard.clearAfterMove(ifUnchangedSince: clipboardVersion)
+            } else if !record.moves.isEmpty {
+                clipboard.cancelCut()
+            }
         }
         if !produced.isEmpty {
-            finishPaste(
-                moving: moving, movedPairs: movedPairs, copiedURLs: copiedURLs,
-                affectedFolders: Array(affectedFolders), destinationFolder: destinationFolder,
-                produced: produced)
+            register(record)
+        }
+        if !produced.isEmpty || leftPartialCopy {
+            notifyChanged(
+                folders: Array(affectedFolders),
+                select: produced.isEmpty ? nil : produced.map(\.lastPathComponent),
+                targetFolder: destinationFolder)
         }
         return produced
     }
 
-    private func finishPaste(
-        moving: Bool,
-        movedPairs: [(from: URL, to: URL)],
-        copiedURLs: [URL],
-        affectedFolders: [URL],
-        destinationFolder: URL,
-        produced: [URL]
-    ) {
-        if moving {
-            registerUndoForMove(pairs: movedPairs)
-        } else {
-            registerUndoForCopies(copiedURLs, actionName: String(localized: "Copy"))
+    private static func transferTitle(moving: Bool, sources: [URL]) -> String {
+        if sources.count == 1 {
+            let name = sources[0].lastPathComponent
+            return moving ? String(localized: "Moving “\(name)”…") : String(localized: "Copying “\(name)”…")
         }
-        notifyChanged(
-            folders: affectedFolders,
-            select: produced.map(\.lastPathComponent),
-            targetFolder: destinationFolder)
+        return moving
+            ? String(localized: "Moving \(sources.count) items…")
+            : String(localized: "Copying \(sources.count) items…")
+    }
+
+    /// Adds up, off to the side, what the paste has to write, so the progress bar can fill.
+    private func measure(_ sources: [URL], moving: Bool, into folder: URL, for session: TransferSession) {
+        let progress = session.progress
+        let stop = session.stopMeasuring
+        DispatchQueue.global(qos: .utility).async {
+            // A move within one volume is a rename: there is nothing to write.
+            let written = moving ? sources.filter { !FileTransfer.onSameVolume($0, folder) } : sources
+            guard !written.isEmpty, let total = FileTransfer.totalBytes(of: written, cancel: stop), total > 0 else { return }
+            progress.update { $0.totalBytes = total }
+        }
     }
 
     // MARK: Reveal in Finder
@@ -623,21 +809,87 @@ struct ConflictDecision: Equatable, Sendable {
 
     // MARK: Undo / Redo
 
-    /// Reference boxes let synchronous Undo/Redo registration share trash destinations produced
-    /// asynchronously by the serialized undo chain.
-    private final class TrashURLBox {
-        var url: URL?
+    /// An item with a home on disk, and its place in the Trash while it is there.
+    private final class TrashSlot {
+        let home: URL
+        var inTrash: URL?
+        /// Which item this is, so that nothing else is ever trashed or put back in its name.
+        /// Nil if it could not be found when it was recorded: then nothing is ever taken for it.
+        var mark: Mark?
+
+        init(home: URL, inTrash: URL?, mark: Mark?) {
+            self.home = home
+            self.inTrash = inTrash
+            self.mark = mark
+        }
     }
 
-    private final class TrashMapBox {
-        var map: [URL: URL] = [:]
+    private final class MoveSlot {
+        let from: URL
+        let to: URL
+        var mark: Mark?
+
+        init(from: URL, to: URL, mark: Mark?) {
+            self.from = from
+            self.to = to
+            self.mark = mark
+        }
     }
 
-    private func enqueueUndoWork(_ work: @escaping @MainActor () async -> Void) {
+    /// Everything one user action did, in a form that can be reversed and replayed.
+    ///
+    /// Undo: `created` goes to the Trash, `moves` go back, `trashed` is put back.
+    /// Redo: `trashed` goes to the Trash again, `moves` are replayed, `created` is put back.
+    /// In that order, so that an item put back always finds its place free.
+    private final class UndoRecord {
+        let actionName: String
+        /// Items the action sent to the Trash (Move to Trash, or the item a Replace displaced).
+        var trashed: [TrashSlot] = []
+        /// Items the action moved or renamed.
+        var moves: [MoveSlot] = []
+        /// Items the action created (New Folder, New File, copies, duplicates).
+        var created: [TrashSlot] = []
+
+        init(actionName: String) {
+            self.actionName = actionName
+        }
+
+        var isEmpty: Bool { trashed.isEmpty && moves.isEmpty && created.isEmpty }
+    }
+
+    private enum UndoDirection {
+        case undo, redo
+
+        var opposite: UndoDirection { self == .undo ? .redo : .undo }
+    }
+
+    /// What one undo or redo changed and what it could not do.
+    private final class UndoOutcome {
+        var failures: [String] = []
+        var folders: Set<URL> = []
+        var appeared: [URL] = []
+    }
+
+    /// What an undo or redo could not do, to tell the user once its file work is over.
+    private struct UndoReport {
+        let message: String
+        let detail: String
+    }
+
+    private func enqueueUndoWork(_ work: @escaping @MainActor () async -> UndoReport?) {
         let previous = undoChain
+        let paste = runningPaste
+        pendingUndoWork += 1
         undoChain = Task { @MainActor in
+            // After the paste under way, and after earlier undo work, in order.
+            _ = await paste?.value
             await previous?.value
-            await work()
+            let report = await work()
+            // The file work is over: Paste is available again while the alert is read.
+            self.pendingUndoWork -= 1
+            if let report {
+                await self.showError(message: report.message, detail: report.detail, revealURLs: [], window: NSApp.mainWindow)
+            }
         }
     }
 
@@ -659,168 +911,170 @@ struct ConflictDecision: Equatable, Sendable {
         }
     }
 
-    private func registerUndoForCreation(url: URL, isFolder: Bool, actionName: String) {
-        registerUndoStep(actionName: actionName) { target in
-            let box = TrashURLBox()
-            // Register Redo synchronously while `undoManager.isUndoing == true`.
-            target.registerRedoForCreation(originalURL: url, trashBox: box, isFolder: isFolder, actionName: actionName)
+    private func registerCreation(of urls: [URL], actionName: String) {
+        let record = UndoRecord(actionName: actionName)
+        record.created = urls.map { TrashSlot(home: $0, inTrash: nil, mark: Self.mark(at: $0)) }
+        register(record)
+    }
+
+    private func register(_ record: UndoRecord, as direction: UndoDirection = .undo) {
+        guard !record.isEmpty else { return }
+        registerUndoStep(actionName: record.actionName) { target in
+            // The opposite step is registered at once, while the undo manager is still undoing
+            // or redoing; the file work itself follows in order on the undo chain.
+            target.register(record, as: direction.opposite)
             target.enqueueUndoWork {
-                await target.undoCreation(url: url, trashBox: box)
+                await target.apply(record, direction)
             }
         }
     }
 
-    private func registerRedoForCreation(originalURL: URL, trashBox: TrashURLBox, isFolder: Bool, actionName: String) {
-        registerUndoStep(actionName: actionName) { target in
-            target.registerUndoForCreation(url: originalURL, isFolder: isFolder, actionName: actionName)
-            target.enqueueUndoWork {
-                await target.redoCreation(originalURL: originalURL, trashedURL: trashBox.url, isFolder: isFolder)
+    private func apply(_ record: UndoRecord, _ direction: UndoDirection) async -> UndoReport? {
+        let outcome = UndoOutcome()
+        // Moving something back across volumes is a copy and can take a while: it is shown,
+        // like a paste, once it has been going for a moment. It cannot be stopped half-way.
+        let session = TransferSession(
+            title: direction == .undo ? String(localized: "Undoing…") : String(localized: "Redoing…"),
+            window: NSApp.mainWindow, allowsStop: false)
+        session.show()
+        switch direction {
+        case .undo:
+            await sendToTrash(record.created, outcome)
+            for slot in record.moves.reversed() { await relocate(slot, undoing: true, session, outcome) }
+            for slot in record.trashed { await restore(slot, outcome) }
+        case .redo:
+            await sendToTrash(record.trashed, outcome)
+            for slot in record.moves { await relocate(slot, undoing: false, session, outcome) }
+            for slot in record.created { await restore(slot, outcome) }
+        }
+        session.finish()
+
+        if !outcome.folders.isEmpty {
+            notifyChanged(
+                folders: Array(outcome.folders),
+                select: outcome.appeared.isEmpty ? nil : outcome.appeared.map(\.lastPathComponent),
+                targetFolder: outcome.appeared.first?.deletingLastPathComponent())
+        }
+        guard !outcome.failures.isEmpty else { return nil }
+        let verb = direction == .undo ? "Undo" : "Redo"
+        for failure in outcome.failures {
+            Log.files.error("\(verb, privacy: .public) failed: \(failure, privacy: .public)")
+        }
+        var detail = outcome.failures.prefix(5).joined(separator: "\n")
+        if outcome.failures.count > 5 {
+            detail += "\n" + String(localized: "…and \(outcome.failures.count - 5) more.")
+        }
+        return UndoReport(
+            message: direction == .undo
+                ? String(localized: "Undo couldn’t be completed.")
+                : String(localized: "Redo couldn’t be completed."),
+            detail: detail)
+    }
+
+    /// Sends the items that are at home to the Trash, in one batch.
+    private func sendToTrash(_ slots: [TrashSlot], _ outcome: UndoOutcome) async {
+        var going: [TrashSlot] = []
+        for slot in slots {
+            if let inTrash = slot.inTrash, Self.itemExists(at: inTrash) { continue }
+            let name = slot.home.lastPathComponent
+            guard Self.itemExists(at: slot.home) else {
+                outcome.failures.append(String(localized: "“\(name)” can’t be found."))
+                continue
+            }
+            guard slot.mark?.isStill(at: slot.home) == true else {
+                outcome.failures.append(String(localized: "“\(name)” has changed since, so it was left alone."))
+                continue
+            }
+            going.append(slot)
+        }
+        guard !going.isEmpty else { return }
+
+        let result = await backend.recycle(going.map(\.home))
+        for slot in going {
+            if let inTrash = result.result(for: slot.home) {
+                slot.inTrash = inTrash
+                slot.mark = Self.mark(at: inTrash)
+                outcome.folders.insert(slot.home.deletingLastPathComponent())
+            } else {
+                let name = slot.home.lastPathComponent
+                let reason = result.error?.localizedDescription ?? String(localized: "The item couldn’t be moved to the Trash.")
+                outcome.failures.append(String(localized: "“\(name)”: \(reason)"))
             }
         }
     }
 
-    private func undoCreation(url: URL, trashBox: TrashURLBox) async {
-        guard Self.itemExists(at: url) else { return }
-        let folder = url.deletingLastPathComponent()
+    private func restore(_ slot: TrashSlot, _ outcome: UndoOutcome) async {
+        let wasInTrash = slot.inTrash != nil
+        if let failure = await putBack(slot) {
+            outcome.failures.append(failure)
+        } else if wasInTrash {
+            outcome.folders.insert(slot.home.deletingLastPathComponent())
+            outcome.appeared.append(slot.home)
+        }
+    }
+
+    /// Moves an item out of the Trash back to its home. Returns why it could not, or nil.
+    private func putBack(_ slot: TrashSlot) async -> String? {
+        let name = slot.home.lastPathComponent
+        guard let inTrash = slot.inTrash else {
+            return Self.itemExists(at: slot.home) ? nil : String(localized: "“\(name)” can’t be found.")
+        }
+        guard Self.itemExists(at: inTrash) else {
+            // Put back by other means in the meantime (Finder's Put Back): nothing left to do.
+            if case .item = slot.mark, slot.mark?.isStill(at: slot.home) == true {
+                slot.inTrash = nil
+                return nil
+            }
+            return String(localized: "“\(name)” is no longer in the Trash.")
+        }
+        // The Trash may have been emptied and another item of the same name trashed since:
+        // only the very item that was sent there is taken out.
+        guard slot.mark?.isStill(at: inTrash) == true else {
+            return String(localized: "“\(name)” is no longer in the Trash.")
+        }
+        guard !Self.itemExists(at: slot.home) else {
+            return String(localized: "“\(name)” couldn’t be put back because an item with the same name is in the way.")
+        }
         do {
-            let trashed = try await backend.recycle([url])
-            trashBox.url = trashed[url]
-            notifyChanged(folders: [folder], select: nil, targetFolder: nil)
+            let home = slot.home
+            try await run(on: transferQueue) {
+                try Self.moveWithoutReplacing(from: inTrash, to: home)
+            }
+            slot.inTrash = nil
+            slot.mark = Self.mark(at: home)
+            return nil
         } catch {
-            Log.files.error("Undo creation failed: \(error.localizedDescription, privacy: .public)")
+            return String(localized: "“\(name)”: \(error.localizedDescription)")
         }
     }
 
-    private func redoCreation(originalURL: URL, trashedURL: URL?, isFolder: Bool) async {
-        let folder = originalURL.deletingLastPathComponent()
-        guard !Self.itemExists(at: originalURL) else { return }
+    private func relocate(_ slot: MoveSlot, undoing: Bool, _ session: TransferSession, _ outcome: UndoOutcome) async {
+        let current = undoing ? slot.to : slot.from
+        let wanted = undoing ? slot.from : slot.to
+        let name = current.lastPathComponent
+        guard Self.itemExists(at: current) else {
+            // Already where it should be: nothing to do.
+            if case .item = slot.mark, slot.mark?.isStill(at: wanted) == true { return }
+            outcome.failures.append(String(localized: "“\(name)” can’t be found."))
+            return
+        }
+        guard slot.mark?.isStill(at: current) == true else {
+            outcome.failures.append(String(localized: "“\(name)” has changed since, so it was left alone."))
+            return
+        }
         do {
-            try await onWorker {
-                if let trashedURL, Self.itemExists(at: trashedURL) {
-                    try FileManager.default.moveItem(at: trashedURL, to: originalURL)
-                } else if isFolder {
-                    try FileManager.default.createDirectory(at: originalURL, withIntermediateDirectories: false)
-                } else {
-                    FileManager.default.createFile(atPath: originalURL.path, contents: Data())
-                }
+            // On the transfer queue: across volumes this is a copy, which must not hold up
+            // renames elsewhere.
+            let progress = session.progress
+            try await run(on: transferQueue) {
+                try Self.moveWithoutReplacing(from: current, to: wanted, progress: progress)
             }
-            notifyChanged(folders: [folder], select: [originalURL.lastPathComponent], targetFolder: folder)
+            slot.mark = Self.mark(at: wanted)
+            outcome.folders.insert(current.deletingLastPathComponent())
+            outcome.folders.insert(wanted.deletingLastPathComponent())
+            outcome.appeared.append(wanted)
         } catch {
-            Log.files.error("Redo creation failed: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    private func registerUndoForRename(from oldURL: URL, to newURL: URL) {
-        let actionName = String(localized: "Rename")
-        registerUndoStep(actionName: actionName) { target in
-            // Register symmetric Redo synchronously while `isUndoing`/`isRedoing` is active.
-            target.registerUndoForRename(from: newURL, to: oldURL)
-            target.enqueueUndoWork {
-                await target.performUndoRename(currentURL: newURL, restoreURL: oldURL)
-            }
-        }
-    }
-
-    private func performUndoRename(currentURL: URL, restoreURL: URL) async {
-        guard Self.itemExists(at: currentURL) else { return }
-        let folder = currentURL.deletingLastPathComponent()
-        do {
-            try await onWorker {
-                try Self.performSafeRename(from: currentURL, expectedFileID: nil, to: restoreURL)
-            }
-            notifyChanged(folders: [folder], select: [restoreURL.lastPathComponent], targetFolder: folder)
-        } catch {
-            Log.files.error("Undo rename failed: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    private func registerUndoForMove(pairs: [(from: URL, to: URL)]) {
-        guard !pairs.isEmpty else { return }
-        let actionName = String(localized: "Move")
-        let reversedPairs = pairs.reversed().map { (from: $0.to, to: $0.from) }
-        registerUndoStep(actionName: actionName) { target in
-            target.registerUndoForMove(pairs: reversedPairs)
-            target.enqueueUndoWork {
-                await target.performUndoMove(pairs: pairs)
-            }
-        }
-    }
-
-    private func performUndoMove(pairs: [(from: URL, to: URL)]) async {
-        var movedBack: [URL] = []
-        var folders: Set<URL> = []
-        for pair in pairs.reversed() {
-            guard Self.itemExists(at: pair.to), !Self.itemExists(at: pair.from) else { continue }
-            do {
-                try await onWorker {
-                    try FileManager.default.moveItem(at: pair.to, to: pair.from)
-                }
-                movedBack.append(pair.from)
-                folders.insert(pair.from.deletingLastPathComponent())
-                folders.insert(pair.to.deletingLastPathComponent())
-            } catch {
-                Log.files.error("Undo move failed: \(error.localizedDescription, privacy: .public)")
-            }
-        }
-        if !movedBack.isEmpty {
-            let primary = movedBack.first?.deletingLastPathComponent()
-            notifyChanged(folders: Array(folders), select: movedBack.map(\.lastPathComponent), targetFolder: primary)
-        }
-    }
-
-    private func registerUndoForCopies(_ created: [URL], actionName: String) {
-        guard !created.isEmpty else { return }
-        registerUndoStep(actionName: actionName) { target in
-            let box = TrashMapBox()
-            target.registerUndoForTrashBox(box, actionName: actionName)
-            target.enqueueUndoWork {
-                let existing = created.filter { Self.itemExists(at: $0) }
-                guard !existing.isEmpty else { return }
-                let folders = Array(Set(existing.map { $0.deletingLastPathComponent() }))
-                if let trashed = try? await target.backend.recycle(existing) {
-                    box.map = trashed
-                    target.notifyChanged(folders: folders, select: nil, targetFolder: nil)
-                }
-            }
-        }
-    }
-
-    private func registerUndoForTrash(trashedMap: [URL: URL], actionName: String = String(localized: "Move to Trash")) {
-        guard !trashedMap.isEmpty else { return }
-        let box = TrashMapBox()
-        box.map = trashedMap
-        registerUndoForTrashBox(box, actionName: actionName)
-    }
-
-    private func registerUndoForTrashBox(_ box: TrashMapBox, actionName: String) {
-        registerUndoStep(actionName: actionName) { target in
-            let expectedRestored = Array(box.map.keys)
-            if !expectedRestored.isEmpty {
-                target.registerUndoForCopies(expectedRestored, actionName: actionName)
-            }
-            target.enqueueUndoWork {
-                var restored: [URL] = []
-                var folders: Set<URL> = []
-                for (original, trashed) in box.map {
-                    guard Self.itemExists(at: trashed), !Self.itemExists(at: original) else { continue }
-                    do {
-                        try await target.onWorker {
-                            try FileManager.default.moveItem(at: trashed, to: original)
-                        }
-                        restored.append(original)
-                        folders.insert(original.deletingLastPathComponent())
-                    } catch {
-                        Log.files.error("Undo trash (put back) failed: \(error.localizedDescription, privacy: .public)")
-                    }
-                }
-                if !restored.isEmpty {
-                    let primary = restored.first?.deletingLastPathComponent()
-                    target.notifyChanged(
-                        folders: Array(folders),
-                        select: restored.map(\.lastPathComponent),
-                        targetFolder: primary)
-                }
-            }
+            outcome.failures.append(String(localized: "“\(name)”: \(error.localizedDescription)"))
         }
     }
 
@@ -903,6 +1157,8 @@ struct ConflictDecision: Equatable, Sendable {
     }
 
     private func runModal(_ alert: NSAlert, in window: NSWindow?) async -> NSApplication.ModalResponse {
+        // A test that forgot a hook must not put an alert on the screen and wait on it.
+        if AppEnvironment.isRunningTests { return .abort }
         guard let window, window.isVisible else {
             return alert.runModal()
         }
@@ -910,8 +1166,14 @@ struct ConflictDecision: Equatable, Sendable {
     }
 
     private func onWorker<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await run(on: workerQueue, work)
+    }
+
+    private func run<T: Sendable>(
+        on queue: DispatchQueue, _ work: @escaping @Sendable () throws -> T
+    ) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            workerQueue.async {
+            queue.async {
                 do {
                     continuation.resume(returning: try work())
                 } catch {

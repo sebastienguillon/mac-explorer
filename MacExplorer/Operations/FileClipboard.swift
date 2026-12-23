@@ -74,7 +74,18 @@ import AppKit
         clearCutState(notify: true)
     }
 
-    /// Cancels an active Cut (e.g., on Escape or after Paste finishes moving the items).
+    /// Changes whenever anything is written to the pasteboard, by this app or another.
+    var changeCount: Int { pasteboard.changeCount }
+
+    /// The items on the pasteboard have all been moved (a cut pasted, or Move Items Here), so
+    /// they are no longer where it says: a second Paste has nothing left to paste, as on
+    /// Windows. Left alone if something else has been copied since `count` was read.
+    func clearAfterMove(ifUnchangedSince count: Int) {
+        if pasteboard.changeCount == count { pasteboard.clearContents() }
+        clearCutState(notify: true)
+    }
+
+    /// Cancels an active Cut (e.g., on Escape or after Paste finishes moving only some items).
     func cancelCut() {
         guard cutChangeCount != nil else { return }
         clearCutState(notify: true)
