@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 protocol FileAreaDelegate: AnyObject {
     func fileArea(_ area: FileAreaViewController, open nodes: [FileNode])
@@ -19,6 +20,9 @@ protocol FileAreaDelegate: AnyObject {
 /// stores settings itself. Settings come in through `show(folder:settings:)` and `apply(settings:)`.
 final class FileAreaViewController: NSViewController {
     weak var delegate: FileAreaDelegate?
+    /// Where files dragged over this area are dropped: on one of the folders shown, or into
+    /// the folder itself.
+    weak var dropTarget: (any FileDropTarget)?
 
     let list = ListViewController()
     let thumbnails = ThumbnailViewController()
@@ -26,6 +30,8 @@ final class FileAreaViewController: NSViewController {
 
     private let container = NSView()
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
+    /// Shown while a drag would drop into the folder as a whole. The list draws its own.
+    let dropFrame = DropFrameView()
     private let statusLabel = NSTextField(labelWithString: "")
     private let sizeSlider = NSSlider(
         value: FolderViewSettings.defaults.thumbnailSize,
@@ -87,6 +93,11 @@ final class FileAreaViewController: NSViewController {
     private var nodesByFileID: [UInt64: FileNode] = [:]
     private var loadError: (any Error)?
     private var pendingSelection: Set<[UInt8]>?
+    /// Items just put in the folder (pasted or dropped), to select when the listing numbered
+    /// `listing` or a later one is shown: the first one read after they arrived.
+    private var arrivals: (names: Set<[UInt8]>, listing: Int)?
+    /// The number of the listing the rows come from.
+    private var shownListing = 0
     private var scrollToTopOnNextDisplay = false
     private var loadTask: Task<Void, Never>?
     private var loadGeneration = 0
@@ -169,7 +180,7 @@ final class FileAreaViewController: NSViewController {
     // MARK: View
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 600))
+        let root = FileAreaView(frame: NSRect(x: 0, y: 0, width: 760, height: 600))
         addChild(list)
         addChild(thumbnails)
 
@@ -190,7 +201,8 @@ final class FileAreaViewController: NSViewController {
         messageLabel.textColor = .secondaryLabelColor
         messageLabel.isHidden = true
 
-        for view in [container, statusBar, separator, statusLabel, sizeSlider, messageLabel] as [NSView] {
+        dropFrame.isHidden = true
+        for view in [container, statusBar, separator, statusLabel, sizeSlider, messageLabel, dropFrame] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
         }
         root.addSubview(container)
@@ -199,6 +211,7 @@ final class FileAreaViewController: NSViewController {
         statusBar.addSubview(statusLabel)
         statusBar.addSubview(sizeSlider)
         container.addSubview(messageLabel)
+        container.addSubview(dropFrame)
 
         NSLayoutConstraint.activate([
             container.topAnchor.constraint(equalTo: root.topAnchor),
@@ -222,6 +235,10 @@ final class FileAreaViewController: NSViewController {
             messageLabel.centerXAnchor.constraint(equalTo: container.centerXAnchor),
             messageLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
             messageLabel.widthAnchor.constraint(lessThanOrEqualTo: container.widthAnchor, constant: -48),
+            dropFrame.topAnchor.constraint(equalTo: container.topAnchor),
+            dropFrame.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            dropFrame.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            dropFrame.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
 
         for presenter in [list, thumbnails] as [any FilePresenter] {
@@ -238,6 +255,30 @@ final class FileAreaViewController: NSViewController {
             presenter.onReturnKey = onReturnKey
             presenter.onSpaceKey = onSpaceKey
             presenter.onEscapeKey = onEscapeKey
+            presenter.onValidateDrop = { [weak self] info, node in self?.dragOperation(info, onto: node) ?? [] }
+            presenter.onAcceptDrop = { [weak self] info, node in self?.acceptDrop(info, onto: node) ?? false }
+            // No drag begins while a name is being typed or applied: it would carry the old name.
+            presenter.canDragItems = { [weak self] in self?.isRenaming == false }
+            presenter.onDragEnded = { [weak self] urls, operation in
+                // What the destination did, another app included: 0 nothing, 1 copy, 16 move, 32 Trash.
+                Log.files.notice("Drag of \(urls.count) item(s) ended with operation \(operation.rawValue)")
+                if operation == .delete { self?.dropTarget?.draggedToTrash(urls) }
+            }
+        }
+        thumbnails.onWholeFolderDropTarget = { [weak self] targeted in self?.dropFrame.isHidden = !targeted }
+        // Files released where neither the list nor the grid takes them (the column headers,
+        // the status bar, a message) go into the folder shown.
+        root.registerForDraggedTypes([.fileURL])
+        root.onDragOver = { [weak self] info in
+            guard let self else { return [] }
+            let operation = self.dragOperation(info, onto: nil)
+            self.dropFrame.isHidden = operation == []
+            return operation
+        }
+        root.onDragLeft = { [weak self] in self?.dropFrame.isHidden = true }
+        root.onDrop = { [weak self] info in
+            self?.dropFrame.isHidden = true
+            return self?.acceptDrop(info, onto: nil) ?? false
         }
         list.onSortChange = { [weak self] key, ascending in
             guard let self else { return }
@@ -272,6 +313,21 @@ final class FileAreaViewController: NSViewController {
             self, selector: #selector(clipboardDidChange(_:)), name: FileClipboard.didChangeNotification,
             object: nil)
         view = root
+    }
+
+    // MARK: Drag and drop
+
+    /// What dropping on `node`, a folder among the items, would do; nil stands for the folder
+    /// shown. Nothing while a name is being typed or applied, as for Paste: the folder under
+    /// the pointer may be the one about to change its name.
+    private func dragOperation(_ info: any NSDraggingInfo, onto node: FileNode?) -> NSDragOperation {
+        guard !isRenaming, let destination = node?.url ?? folder?.url else { return [] }
+        return dropTarget?.dragOperation(for: info, onto: destination) ?? []
+    }
+
+    private func acceptDrop(_ info: any NSDraggingInfo, onto node: FileNode?) -> Bool {
+        guard !isRenaming, let destination = node?.url ?? folder?.url else { return false }
+        return dropTarget?.acceptDrop(info, onto: destination) ?? false
     }
 
     // MARK: Inline Rename & Cut State
@@ -360,6 +416,7 @@ final class FileAreaViewController: NSViewController {
         displayedNodes = []
         loadError = nil
         pendingSelection = Set(names.map { Array($0.utf8) })
+        arrivals = nil
         scrollToTopOnNextDisplay = true
         thumbnails.clear()
         endSizeObservations(immediately: false)
@@ -380,6 +437,15 @@ final class FileAreaViewController: NSViewController {
             a.supportsPersistentIDs == b.supportsPersistentIDs
         else { return false }
         return a.supportsPersistentIDs ? a.inode == b.inode : a.key.path.utf8.elementsEqual(b.key.path.utf8)
+    }
+
+    /// Reads the folder again, and selects and reveals `names` once they are listed: items
+    /// that have just been put in the folder, which the rows do not show yet.
+    func reload(selectingArrivals names: Set<String>) {
+        // The listing that will show them: the one this starts, or, if one is being read, the
+        // one after it.
+        arrivals = (Set(names.map { Array($0.utf8) }), loadGeneration + 1)
+        reload()
     }
 
     /// Reads the folder again (it changed on disk). Selection and scroll position stay.
@@ -411,6 +477,7 @@ final class FileAreaViewController: NSViewController {
                 result = .failure(error)
             }
             guard let self, generation == self.loadGeneration else { return }
+            self.shownListing = generation
             switch result {
             case .success: PrivacyGrants.shared.recordListing(of: path, error: nil)
             case .failure(let error) where !(error is CancellationError):
@@ -560,8 +627,17 @@ final class FileAreaViewController: NSViewController {
     private func applyDisplay(_ entries: [FileEntry], resortingBySize: Bool = false, sizeVersion: Int? = nil) {
         lateSortGeneration = nil
         displayCount += 1
-        let selection = pendingSelection ?? Set(selectedNodes.map { Array($0.name.utf8) })
+        var selection = pendingSelection ?? Set(selectedNodes.map { Array($0.name.utf8) })
         pendingSelection = nil
+        var revealed: Set<[UInt8]>?
+        if let arrivals, shownListing >= arrivals.listing {
+            self.arrivals = nil
+            // Arrivals that are not shown (hidden files) leave the selection as it is.
+            if entries.contains(where: { arrivals.names.contains(Array($0.name.utf8)) }) {
+                selection = arrivals.names
+                revealed = arrivals.names
+            }
+        }
 
         // Consume reusable nodes per raw UTF-8 name key so NFC/NFD siblings never collide and
         // two rows never share the same FileNode object instance in NSOutlineView.
@@ -612,6 +688,7 @@ final class FileAreaViewController: NSViewController {
             sizeResortWanted = sizeVersion.map { $0 != sizeStateVersion } ?? false
         }
         presenter?.display(nodes, selecting: selection, scrollToTop: scrollToTop)
+        if let revealed { presenter?.select(names: revealed) }  // scrolls the first one into view
         updateMessage()
         updateStatus()
         updateSizeObservations()
@@ -948,4 +1025,47 @@ final class FileAreaViewController: NSViewController {
             }
         }
     }
+}
+
+/// The file area's own view, which takes the drags its list or grid does not.
+final class FileAreaView: NSView {
+    /// A drag of files is over the area: what releasing it here would do.
+    var onDragOver: ((any NSDraggingInfo) -> NSDragOperation)?
+    /// The drag left the area, or ended.
+    var onDragLeft: (() -> Void)?
+    /// The drag was released over the area. Returns whether the drop was taken.
+    var onDrop: ((any NSDraggingInfo) -> Bool)?
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        onDragOver?(sender) ?? []
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        onDragOver?(sender) ?? []
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        onDragLeft?()
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        onDragLeft?()
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        onDrop?(sender) ?? false
+    }
+}
+
+/// The outline around the file area while a drag would drop into the folder shown.
+final class DropFrameView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 6, yRadius: 6)
+        outline.lineWidth = 2
+        NSColor.controlAccentColor.setStroke()
+        outline.stroke()
+    }
+
+    /// Clicks and drags go to what is under it.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

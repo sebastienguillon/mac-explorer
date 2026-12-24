@@ -54,7 +54,14 @@ Finder's rules do not work. Here:
 
 ## Drag and drop
 
-Required (not built yet).
+- Drag items out of the list or the thumbnails: to a folder in any window, to the sidebar, to other apps, and to the Trash in the Dock
+- Drop files on a folder (its row or its thumbnail), into the folder shown, or on a favorite or a location in the sidebar
+- Finder's rules: items move within a volume and are copied to another one; ⌥ copies, ⌘ moves
+- A drop does what a paste does: the same question when a name is taken, the same progress and Stop, the same Undo
+- Not built yet:
+  - items another app promises instead of handing over as files (a Mail attachment, a photo from Photos, an image from a web page)
+  - dropping on an alias or a symbolic link to a folder
+  - folders that spring open when a drag is held over them
 
 ## Later
 

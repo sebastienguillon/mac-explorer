@@ -19,6 +19,15 @@ protocol FilePresenter: AnyObject {
     var onSpaceKey: (() -> Bool)? { get set }
     /// Escape key pressed (returns true if handled, e.g. cancel Cut).
     var onEscapeKey: (() -> Bool)? { get set }
+    /// A drag hovers over one of the folders shown, or over the folder itself (nil): what
+    /// dropping there would do.
+    var onValidateDrop: ((any NSDraggingInfo, FileNode?) -> NSDragOperation)? { get set }
+    /// The drag was released there. Returns whether the drop was taken.
+    var onAcceptDrop: ((any NSDraggingInfo, FileNode?) -> Bool)? { get set }
+    /// Whether items may be dragged out of this presenter now.
+    var canDragItems: (() -> Bool)? { get set }
+    /// That drag ended, with what the destination did with the items.
+    var onDragEnded: (([URL], NSDragOperation) -> Void)? { get set }
 
     /// Shows `nodes` in order and selects those whose raw UTF-8 names are in `names`.
     func display(_ nodes: [FileNode], selecting names: Set<[UInt8]>, scrollToTop: Bool)

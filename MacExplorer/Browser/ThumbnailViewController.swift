@@ -10,6 +10,12 @@ final class ThumbnailViewController: NSViewController, FilePresenter, NSCollecti
     var onReturnKey: (() -> Bool)?
     var onSpaceKey: (() -> Bool)?
     var onEscapeKey: (() -> Bool)?
+    var onValidateDrop: ((any NSDraggingInfo, FileNode?) -> NSDragOperation)?
+    var onAcceptDrop: ((any NSDraggingInfo, FileNode?) -> Bool)?
+    var canDragItems: (() -> Bool)?
+    var onDragEnded: (([URL], NSDragOperation) -> Void)?
+    /// A drag now points at the folder shown as a whole (true), or no longer does.
+    var onWholeFolderDropTarget: ((Bool) -> Void)?
 
     let collectionView = FileCollectionView()
     private let flowLayout = NSCollectionViewFlowLayout()
@@ -54,6 +60,12 @@ final class ThumbnailViewController: NSViewController, FilePresenter, NSCollecti
         collectionView.onReturnKey = { [weak self] in self?.onReturnKey?() ?? false }
         collectionView.onSpaceKey = { [weak self] in self?.onSpaceKey?() ?? false }
         collectionView.onEscapeKey = { [weak self] in self?.onEscapeKey?() ?? false }
+        collectionView.registerForDraggedTypes([.fileURL])
+        collectionView.setDraggingSourceOperationMask(FileDrop.offeredInApp, forLocal: true)
+        collectionView.setDraggingSourceOperationMask(FileDrop.offeredToOtherApps, forLocal: false)
+        collectionView.onDragOver = { [weak self] info in self?.dragMoved(info) ?? [] }
+        collectionView.onDragLeft = { [weak self] in self?.showDropTarget(nil, wholeFolder: false) }
+        collectionView.onDrop = { [weak self] info in self?.dragReleased(info) ?? false }
         updateItemSize()
 
         let scrollView = NSScrollView()
@@ -200,6 +212,7 @@ final class ThumbnailViewController: NSViewController, FilePresenter, NSCollecti
         let node = nodes[indexPath.item]
         let isCut = isCutPath?(node.entry.path) == true
         (item as? ThumbnailItem)?.configure(node, size: thumbnailSize, scale: backingScale, isCut: isCut)
+        (item as? ThumbnailItem)?.isDropTarget = node === dropTargetNode
         return item
     }
 
@@ -209,6 +222,78 @@ final class ThumbnailViewController: NSViewController, FilePresenter, NSCollecti
 
     func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) {
         if !isReloading { onSelectionChange?() }
+    }
+
+    // MARK: Drag and drop
+
+    func collectionView(_ collectionView: NSCollectionView, canDragItemsAt indexPaths: Set<IndexPath>, with event: NSEvent)
+        -> Bool
+    {
+        canDragItems?() ?? true
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath)
+        -> (any NSPasteboardWriting)?
+    {
+        // An item that is no longer at its path (just renamed or removed, and the folder not
+        // read again yet) is left out: the drag would carry a file that is not there.
+        guard indexPath.item < nodes.count, FileDrop.itemExists(nodes[indexPath.item].url) else { return nil }
+        return nodes[indexPath.item].url as NSURL
+    }
+
+    func collectionView(
+        _ collectionView: NSCollectionView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
+        forItemsAt indexPaths: Set<IndexPath>
+    ) {
+        draggedURLs = indexPaths.sorted().compactMap { $0.item < nodes.count ? nodes[$0.item].url : nil }
+    }
+
+    func collectionView(
+        _ collectionView: NSCollectionView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+        dragOperation operation: NSDragOperation
+    ) {
+        let urls = draggedURLs
+        draggedURLs = []
+        onDragEnded?(urls, operation)
+    }
+
+    /// The folder a drag points at: the one whose thumbnail is under the pointer, or nil for
+    /// the folder shown.
+    func dropFolder(under info: any NSDraggingInfo) -> FileNode? {
+        let point = collectionView.convert(info.draggingLocation, from: nil)
+        guard let index = collectionView.indexPathForItem(at: point)?.item, index < nodes.count,
+            nodes[index].entry.isFolder
+        else { return nil }
+        return nodes[index]
+    }
+
+    /// The folder whose thumbnail is drawn as the place a drop would go, if any.
+    private(set) weak var dropTargetNode: FileNode?
+    /// The files of the drag that began in this grid, kept until it ends.
+    private var draggedURLs: [URL] = []
+
+    private func dragMoved(_ info: any NSDraggingInfo) -> NSDragOperation {
+        let folder = dropFolder(under: info)
+        let operation = onValidateDrop?(info, folder) ?? []
+        showDropTarget(operation == [] ? nil : folder, wholeFolder: operation != [] && folder == nil)
+        return operation
+    }
+
+    private func dragReleased(_ info: any NSDraggingInfo) -> Bool {
+        let folder = dropFolder(under: info)
+        showDropTarget(nil, wholeFolder: false)
+        return onAcceptDrop?(info, folder) ?? false
+    }
+
+    private func showDropTarget(_ node: FileNode?, wholeFolder: Bool) {
+        if node !== dropTargetNode {
+            dropTargetNode = node
+            for case let item as ThumbnailItem in collectionView.visibleItems() {
+                guard let index = collectionView.indexPath(for: item)?.item, index < nodes.count else { continue }
+                item.isDropTarget = nodes[index] === node
+            }
+        }
+        onWholeFolderDropTarget?(wholeFolder)
     }
 
     /// An item scrolled away no longer needs its thumbnail.
@@ -228,6 +313,12 @@ final class FileCollectionView: NSCollectionView {
     var onReturnKey: (() -> Bool)?
     var onSpaceKey: (() -> Bool)?
     var onEscapeKey: (() -> Bool)?
+    /// A drag of files is over the grid: what releasing it here would do.
+    var onDragOver: ((any NSDraggingInfo) -> NSDragOperation)?
+    /// The drag left the grid, or ended.
+    var onDragLeft: (() -> Void)?
+    /// The drag was released over the grid. Returns whether the drop was taken.
+    var onDrop: ((any NSDraggingInfo) -> Bool)?
 
     private var typed = ""
     private var lastTypedAt: TimeInterval = 0
@@ -248,6 +339,36 @@ final class FileCollectionView: NSCollectionView {
         }
         return onMenuForItem?(nil)
     }
+
+    // A drop here goes on a folder's thumbnail or into the folder shown as a whole. The grid's
+    // own drop handling knows "on an item" and "between two items" only, so the drag is
+    // followed here instead.
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        onDragOver?(sender) ?? []
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        onDragOver?(sender) ?? []
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        onDragLeft?()
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        onDragLeft?()
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        true
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        onDrop?(sender) ?? false
+    }
+
+    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {}
 
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -307,6 +428,11 @@ final class ThumbnailItem: NSCollectionViewItem {
 
     var labelAnchorView: NSView { itemView.labelContainer }
 
+    /// Drawn like a selected item while a drag would drop into this folder.
+    var isDropTarget = false {
+        didSet { itemView.isDropTarget = isDropTarget }
+    }
+
     override func loadView() {
         view = itemView
     }
@@ -342,6 +468,7 @@ final class ThumbnailItem: NSCollectionViewItem {
     override func prepareForReuse() {
         super.prepareForReuse()
         cancelLoad()
+        isDropTarget = false
         itemView.image = nil
         itemView.labelContainer.isHidden = false
     }
@@ -394,11 +521,16 @@ final class ThumbnailItemView: NSView {
         didSet { needsLayout = true }
     }
     var isSelected = false {
-        didSet {
-            guard isSelected != oldValue else { return }
-            for line in lines { line.textColor = isSelected ? .alternateSelectedControlTextColor : .labelColor }
-            needsDisplay = true
-        }
+        didSet { if isSelected != oldValue { highlightChanged() } }
+    }
+    var isDropTarget = false {
+        didSet { if isDropTarget != oldValue { highlightChanged() } }
+    }
+    private var isHighlighted: Bool { isSelected || isDropTarget }
+
+    private func highlightChanged() {
+        for line in lines { line.textColor = isHighlighted ? .alternateSelectedControlTextColor : .labelColor }
+        needsDisplay = true
     }
 
     private let imageView = NSImageView()
@@ -409,6 +541,9 @@ final class ThumbnailItemView: NSView {
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: 156, height: 174))
         imageView.imageScaling = .scaleProportionallyUpOrDown
+        // An image view takes drags of files for itself, and refuses them: left as it is, a
+        // drag over a thumbnail would never reach the grid.
+        imageView.unregisterDraggedTypes()
         addSubview(imageView)
         addSubview(labelContainer)
         for line in lines { labelContainer.addSubview(line) }
@@ -448,11 +583,11 @@ final class ThumbnailItemView: NSView {
             line.frame = NSRect(x: (maxWidth - width) / 2, y: y, width: width, height: height)
             y += height
         }
-        if isSelected { needsDisplay = true }
+        if isHighlighted { needsDisplay = true }
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard isSelected else { return }
+        guard isHighlighted else { return }
         NSColor.quaternaryLabelColor.setFill()
         NSBezierPath(roundedRect: imageFrame.insetBy(dx: -4, dy: -4), xRadius: 6, yRadius: 6).fill()
         guard !labelContainer.isHidden else { return }

@@ -33,6 +33,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     let preview: PreviewViewController
     let pathRow: PathRowViewController
     private(set) lazy var contentArea = ContentAreaViewController(panes: innerSplit)
+    /// Files dropped on the file area or on the sidebar.
+    let drops = FileDropCoordinator()
     let sidebarItem: NSSplitViewItem
     let previewItem: NSSplitViewItem
     private var toolbarController: BrowserToolbar?
@@ -46,6 +48,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
     var operations: FileOperations? {
         didSet {
+            drops.operations = operations
             fileArea.isCutPath = { [weak self] path in
                 self?.operations?.clipboard.isCut(path: path) ?? false
             }
@@ -187,6 +190,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             return true
         }
 
+        drops.sheetWindow = { [weak self] in self?.activeSheetWindow }
+        fileArea.dropTarget = drops
+        sidebar.dropTarget = drops
         sidebar.onSelect = { [weak self] url in self?.sidebarChose(url) }
         pathRow.onSubmit = { [weak self] text in self?.goToTypedPath(text) }
         pathRow.onCancel = { [weak self] in self?.focusFiles() }
@@ -796,9 +802,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             FolderPath.normalised(targetFolder) == currentNorm,
             let names = notification.userInfo?["select"] as? [String], !names.isEmpty
         {
-            fileArea.select(names: Set(names))
+            fileArea.reload(selectingArrivals: Set(names))
+        } else {
+            fileArea.reload()
         }
-        fileArea.reload()
     }
 
     // MARK: Quick Look (`QLPreviewPanel`)

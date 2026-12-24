@@ -23,6 +23,10 @@ final class ListViewController: NSViewController, FilePresenter, NSOutlineViewDa
     var onReturnKey: (() -> Bool)?
     var onSpaceKey: (() -> Bool)?
     var onEscapeKey: (() -> Bool)?
+    var onValidateDrop: ((any NSDraggingInfo, FileNode?) -> NSDragOperation)?
+    var onAcceptDrop: ((any NSDraggingInfo, FileNode?) -> Bool)?
+    var canDragItems: (() -> Bool)?
+    var onDragEnded: (([URL], NSDragOperation) -> Void)?
     /// The user clicked a column header.
     var onSortChange: ((SortKey, Bool) -> Void)?
     /// The user showed or hid columns in the header menu.
@@ -43,6 +47,8 @@ final class ListViewController: NSViewController, FilePresenter, NSOutlineViewDa
     var onVisibleRowsChange: ((Range<Int>) -> Void)?
 
     let outlineView = FileOutlineView()
+    /// The files of the drag that began in this list, kept until it ends.
+    private var draggedURLs: [URL] = []
     private let scrollView = NSScrollView()
     private let headerView = ListHeaderView(frame: NSRect(x: 0, y: 0, width: 0, height: 28))
     private var nodes: [FileNode] = []
@@ -171,6 +177,9 @@ final class ListViewController: NSViewController, FilePresenter, NSOutlineViewDa
         outlineView.onReturnKey = { [weak self] in self?.onReturnKey?() ?? false }
         outlineView.onSpaceKey = { [weak self] in self?.onSpaceKey?() ?? false }
         outlineView.onEscapeKey = { [weak self] in self?.onEscapeKey?() ?? false }
+        outlineView.registerForDraggedTypes([.fileURL])
+        outlineView.setDraggingSourceOperationMask(FileDrop.offeredInApp, forLocal: true)
+        outlineView.setDraggingSourceOperationMask(FileDrop.offeredToOtherApps, forLocal: false)
 
         scrollView.documentView = outlineView
         scrollView.hasVerticalScroller = true
@@ -820,6 +829,56 @@ final class ListViewController: NSViewController, FilePresenter, NSOutlineViewDa
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { false }
 
+    // MARK: Drag and drop
+
+    func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> (any NSPasteboardWriting)? {
+        // A row whose item is no longer at its path (just renamed or removed, and the folder
+        // not read again yet) is left out: the drag would carry a file that is not there.
+        guard canDragItems?() ?? true, let node = item as? FileNode, FileDrop.itemExists(node.url) else { return nil }
+        return node.url as NSURL
+    }
+
+    func outlineView(
+        _ outlineView: NSOutlineView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
+        forItems draggedItems: [Any]
+    ) {
+        draggedURLs = draggedItems.compactMap { ($0 as? FileNode)?.url }
+    }
+
+    func outlineView(
+        _ outlineView: NSOutlineView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+        operation: NSDragOperation
+    ) {
+        let urls = draggedURLs
+        draggedURLs = []
+        onDragEnded?(urls, operation)
+    }
+
+    /// The folder a drag points at: the one whose row is under the pointer, or nil for the
+    /// folder shown, when the pointer is over a file or below the last row.
+    func dropFolder(under info: any NSDraggingInfo) -> FileNode? {
+        let row = outlineView.row(at: outlineView.convert(info.draggingLocation, from: nil))
+        guard row >= 0, row < nodes.count, nodes[row].entry.isFolder else { return nil }
+        return nodes[row]
+    }
+
+    func outlineView(
+        _ outlineView: NSOutlineView, validateDrop info: any NSDraggingInfo, proposedItem item: Any?,
+        proposedChildIndex index: Int
+    ) -> NSDragOperation {
+        // AppKit proposes a place between two rows as often as a row. A drop here is always on
+        // a folder's row or on the whole list.
+        let folder = dropFolder(under: info)
+        outlineView.setDropItem(folder, dropChildIndex: NSOutlineViewDropOnItemIndex)
+        return onValidateDrop?(info, folder) ?? []
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int)
+        -> Bool
+    {
+        onAcceptDrop?(info, item as? FileNode) ?? false
+    }
+
     func outlineView(_ outlineView: NSOutlineView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         // A click made for a folder no longer shown sorts nothing; its arrow goes back when the
         // mouse is released.
@@ -1253,6 +1312,9 @@ private final class NameCell: NSTableCellView {
         identifier = Self.identifier(iconSize: iconSize)
         let icon = NSImageView()
         icon.imageScaling = .scaleProportionallyUpOrDown
+        // An image view takes drags of files for itself, and refuses them: left as it is, a
+        // drag over the icon would never reach the list.
+        icon.unregisterDraggedTypes()
         let label = NSTextField(labelWithString: "")
         label.lineBreakMode = .byTruncatingMiddle
         for view in [icon, label] as [NSView] {

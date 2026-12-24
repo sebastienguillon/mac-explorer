@@ -122,16 +122,16 @@ struct ConflictDecision: Equatable, Sendable {
     private let transferQueue = DispatchQueue(
         label: "com.sebastienguillon.MacExplorer.fileops.transfer", qos: .userInitiated, attributes: .concurrent)
     private var undoChain: Task<Void, Never>?
-    /// The paste under way, if any.
-    private var runningPaste: Task<[URL], Never>?
+    /// The paste or drop under way, if any.
+    private var runningTransfer: Task<[URL], Never>?
     /// Undo and redo steps whose file work has not finished yet.
     private var pendingUndoWork = 0
 
-    /// True while a paste, or the file work of an undo or redo, is under way. Only one of
-    /// those runs at a time: two at once could each take the other's half-made copy for an
-    /// item of the user's. A paste asked for meanwhile is refused rather than queued, so that
-    /// nothing is pasted later than, or other than, what was asked for.
-    var isTransferring: Bool { runningPaste != nil || pendingUndoWork > 0 }
+    /// True while a paste, a drop, or the file work of an undo or redo, is under way. Only one
+    /// of those runs at a time: two at once could each take the other's half-made copy for an
+    /// item of the user's. A paste or drop asked for meanwhile is refused rather than queued, so
+    /// that nothing is copied or moved later than, or other than, what was asked for.
+    var isTransferring: Bool { runningTransfer != nil || pendingUndoWork > 0 }
 
     #if DEBUG
         func waitForPendingUndoWork() async {
@@ -564,18 +564,40 @@ struct ConflictDecision: Equatable, Sendable {
         return created
     }
 
-    // MARK: Paste (Copy or Windows-like Cut/Move)
+    // MARK: Paste (Copy or Windows-like Cut/Move) and Drop
 
     @discardableResult
     func paste(into destinationFolder: URL, forceMove: Bool = false, window: NSWindow?) async -> [URL] {
-        guard !isTransferring else { return [] }
-        let paste = Task { @MainActor in
-            await self.performPaste(into: destinationFolder, forceMove: forceMove, window: window)
+        let paste = start { await self.performPaste(into: destinationFolder, forceMove: forceMove, window: window) }
+        return await paste?.value ?? []
+    }
+
+    /// Copies or moves dragged items into `destinationFolder`, exactly as a paste would, with
+    /// the same questions, progress and Undo. The clipboard is not involved.
+    @discardableResult
+    func drop(_ sources: [URL], into destinationFolder: URL, moving: Bool, window: NSWindow?) async -> [URL] {
+        await beginDrop(sources, into: destinationFolder, moving: moving, window: window)?.value ?? []
+    }
+
+    /// Starts a drop there and then, so that a drag can be told at once whether its drop was
+    /// taken. Nil when it was refused because a copy or move is under way.
+    @discardableResult
+    func beginDrop(_ sources: [URL], into destinationFolder: URL, moving: Bool, window: NSWindow?)
+        -> Task<[URL], Never>?
+    {
+        start { await self.transfer(sources, moving: moving, into: destinationFolder, window: window).produced }
+    }
+
+    /// Starts a paste or a drop, unless a copy or move is under way: then it is refused (nil).
+    private func start(_ work: @escaping @MainActor () async -> [URL]) -> Task<[URL], Never>? {
+        guard !isTransferring else { return nil }
+        let transfer = Task { @MainActor in
+            let produced = await work()
+            self.runningTransfer = nil
+            return produced
         }
-        runningPaste = paste
-        let produced = await paste.value
-        runningPaste = nil
-        return produced
+        runningTransfer = transfer
+        return transfer
     }
 
     private func performPaste(into destinationFolder: URL, forceMove: Bool, window: NSWindow?) async -> [URL] {
@@ -585,13 +607,40 @@ struct ConflictDecision: Equatable, Sendable {
         let moving = forceMove || clipboard.isCutMode
         let clipboardVersion = clipboard.changeCount
 
+        let outcome = await transfer(sources, moving: moving, into: destinationFolder, window: window)
+        if moving {
+            if outcome.moved == sources.count {
+                // Everything on the clipboard has been moved away from where it says.
+                clipboard.clearAfterMove(ifUnchangedSince: clipboardVersion)
+            } else if outcome.moved > 0 || outcome.wereAlreadyThere {
+                clipboard.cancelCut()
+            }
+        }
+        return outcome.produced
+    }
+
+    /// What a copy or move did.
+    private struct TransferOutcome {
+        /// The items now at the destination.
+        var produced: [URL] = []
+        /// How many items were moved, and can be moved back by Undo.
+        var moved = 0
+        /// A move of items that were all in the destination folder already: nothing to do.
+        var wereAlreadyThere = false
+    }
+
+    /// Copies or moves `sources` into `destinationFolder`: the work shared by Paste and by a drop.
+    private func transfer(_ sources: [URL], moving: Bool, into destinationFolder: URL, window: NSWindow?) async
+        -> TransferOutcome
+    {
+        guard !sources.isEmpty else { return TransferOutcome() }
         let destCanonical = FolderIdentity.canonicalPath(of: destinationFolder) ?? destinationFolder.path
 
         if moving, let protected = sources.first(where: Self.isProtectedItem) {
             await showError(
                 message: String(localized: "“\(protected.lastPathComponent)” can’t be moved because macOS requires it."),
                 detail: nil, revealURLs: [], window: window)
-            return []
+            return TransferOutcome()
         }
 
         // Same-folder paste: Move is a clean no-op; Copy makes "name copy" via native duplicate/copy.
@@ -600,11 +649,8 @@ struct ConflictDecision: Equatable, Sendable {
             return parent == destCanonical
         }
         if allSameFolder {
-            if moving {
-                clipboard.cancelCut()
-                return []
-            }
-            return await duplicate(sources, window: window)
+            if moving { return TransferOutcome(wereAlreadyThere: true) }
+            return TransferOutcome(produced: await duplicate(sources, window: window))
         }
 
         let record = UndoRecord(actionName: moving ? String(localized: "Move") : String(localized: "Copy"))
@@ -627,7 +673,9 @@ struct ConflictDecision: Equatable, Sendable {
             if FolderPath.isAtOrInsideCaseInsensitive(destCanonical, srcCanonical) {
                 session.hide()
                 await showError(
-                    message: String(localized: "“\(source.lastPathComponent)” can’t be pasted inside itself."),
+                    message: moving
+                        ? String(localized: "“\(source.lastPathComponent)” can’t be moved into itself.")
+                        : String(localized: "“\(source.lastPathComponent)” can’t be copied into itself."),
                     detail: nil, revealURLs: [], window: window)
                 break
             }
@@ -758,14 +806,6 @@ struct ConflictDecision: Equatable, Sendable {
         }
 
         session.finish()
-        if moving {
-            if record.moves.count == sources.count {
-                // Everything on the clipboard has been moved away from where it says.
-                clipboard.clearAfterMove(ifUnchangedSince: clipboardVersion)
-            } else if !record.moves.isEmpty {
-                clipboard.cancelCut()
-            }
-        }
         if !produced.isEmpty {
             register(record)
         }
@@ -775,7 +815,7 @@ struct ConflictDecision: Equatable, Sendable {
                 select: produced.isEmpty ? nil : produced.map(\.lastPathComponent),
                 targetFolder: destinationFolder)
         }
-        return produced
+        return TransferOutcome(produced: produced, moved: record.moves.count)
     }
 
     private static func transferTitle(moving: Bool, sources: [URL]) -> String {
@@ -878,11 +918,11 @@ struct ConflictDecision: Equatable, Sendable {
 
     private func enqueueUndoWork(_ work: @escaping @MainActor () async -> UndoReport?) {
         let previous = undoChain
-        let paste = runningPaste
+        let transfer = runningTransfer
         pendingUndoWork += 1
         undoChain = Task { @MainActor in
-            // After the paste under way, and after earlier undo work, in order.
-            _ = await paste?.value
+            // After the paste or drop under way, and after earlier undo work, in order.
+            _ = await transfer?.value
             await previous?.value
             let report = await work()
             // The file work is over: Paste is available again while the alert is read.

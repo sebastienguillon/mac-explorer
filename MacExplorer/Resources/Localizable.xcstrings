@@ -2053,6 +2053,16 @@
         }
       }
     },
+    "“%@” can’t be copied into itself.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » ne peut pas être copié dans lui-même."
+          }
+        }
+      }
+    },
     "“%@” can’t be deleted because macOS requires it.": {
       "localizations": {
         "fr": {
@@ -2083,22 +2093,22 @@
         }
       }
     },
+    "“%@” can’t be moved into itself.": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« %@ » ne peut pas être déplacé dans lui-même."
+          }
+        }
+      }
+    },
     "“%@” can’t be moved to the Trash because macOS requires it.": {
       "localizations": {
         "fr": {
           "stringUnit": {
             "state": "translated",
             "value": "« %@ » ne peut pas être placé dans la corbeille car macOS en a besoin."
-          }
-        }
-      }
-    },
-    "“%@” can’t be pasted inside itself.": {
-      "localizations": {
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "« %@ » ne peut pas être collé dans lui-même."
           }
         }
       }

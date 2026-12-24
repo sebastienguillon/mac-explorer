@@ -5,6 +5,8 @@ import AppKit
 /// Symbols instead of private CoreTypes bundle paths.
 final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
     var onSelect: ((URL) -> Void)?
+    /// Where files dragged onto a favorite or a location are dropped.
+    weak var dropTarget: (any FileDropTarget)?
 
     final class Section {
         let id: String
@@ -63,6 +65,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         outlineView.outlineTableColumn = column
         outlineView.dataSource = self
         outlineView.delegate = self
+        outlineView.registerForDraggedTypes([.fileURL])
 
         let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 220, height: 600))
         scrollView.documentView = outlineView
@@ -238,6 +241,31 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { item is Section }
 
+    // MARK: Dropping files on a favorite or a location
+
+    /// The favorite or location whose row is under the pointer.
+    func dropItem(under info: any NSDraggingInfo) -> Item? {
+        let row = outlineView.row(at: outlineView.convert(info.draggingLocation, from: nil))
+        return row >= 0 ? outlineView.item(atRow: row) as? Item : nil
+    }
+
+    func outlineView(
+        _ outlineView: NSOutlineView, validateDrop info: any NSDraggingInfo, proposedItem item: Any?,
+        proposedChildIndex index: Int
+    ) -> NSDragOperation {
+        // AppKit proposes a place between two rows as often as a row; files only go on a row.
+        guard let target = dropItem(under: info), let dropTarget else { return [] }
+        outlineView.setDropItem(target, dropChildIndex: NSOutlineViewDropOnItemIndex)
+        return dropTarget.dragOperation(for: info, onto: target.url)
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int)
+        -> Bool
+    {
+        guard let target = item as? Item, let dropTarget else { return false }
+        return dropTarget.acceptDrop(info, onto: target.url)
+    }
+
     // MARK: Delegate
 
     func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool { item is Section }
@@ -306,6 +334,9 @@ private final class SidebarItemCell: NSTableCellView {
 
         let image = NSImageView()
         image.imageScaling = .scaleProportionallyUpOrDown
+        // An image view takes drags of files for itself, and refuses them: left as it is, a
+        // drag over the icon would never reach the sidebar.
+        image.unregisterDraggedTypes()
         image.translatesAutoresizingMaskIntoConstraints = false
         addSubview(image)
         imageView = image

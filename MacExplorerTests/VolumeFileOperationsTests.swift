@@ -185,6 +185,41 @@ struct VolumeFileOperationsTests {
         #expect(try Data(contentsOf: back.appendingPathComponent("sub/b.bin")) == Data(repeating: 7, count: 300_000))
     }
 
+    /// Dragged to another volume, items are copied; with ⌘ held they are moved. Within the
+    /// volume they are moved.
+    @Test func aDropOnAnotherVolumeCopiesUnlessCommandIsHeld() async throws {
+        let original = try makeFile("disk/report.txt", bytes: 70_000, fill: 7)
+        let copies = image.volume.appendingPathComponent("Copies")
+        let moves = image.volume.appendingPathComponent("Moves")
+        for folder in [copies, moves] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let drops = FileDropCoordinator()
+        drops.operations = ops
+
+        let drag = FakeDrag([original])
+        #expect(drops.dragOperation(for: drag, onto: copies) == .copy)
+        #expect(drops.acceptDrop(drag, onto: copies))
+        let copy = copies.appendingPathComponent("report.txt")
+        #expect(await eventually { !ops.isTransferring && size(copy) == 70_000 })
+        #expect(exists(original))
+
+        let withCommand = FakeDrag([original], allowed: .generic)
+        #expect(drops.dragOperation(for: withCommand, onto: moves) == .generic)
+        #expect(drops.acceptDrop(withCommand, onto: moves))
+        #expect(await eventually { !ops.isTransferring && size(moves.appendingPathComponent("report.txt")) == 70_000 })
+        #expect(!exists(original))
+
+        let onTheVolume = FakeDrag([copy])
+        #expect(drops.dragOperation(for: onTheVolume, onto: moves) == .move)
+        #expect(drops.dragOperation(for: onTheVolume, onto: copies) == [])  // it is there already
+        #expect(shownErrors.isEmpty)
+
+        ops.undoManager.undo()
+        await ops.waitForPendingUndoWork()
+        #expect(size(original) == 70_000)
+        #expect(!exists(moves.appendingPathComponent("report.txt")))
+        #expect(shownErrors.isEmpty)
+    }
+
     @Test func aMountedVolumeIsNeverMovedOrRenamedAsIfItWereAFolder() async throws {
         let inside = image.volume.appendingPathComponent("keep.txt")
         try Data(count: 9).write(to: inside)
