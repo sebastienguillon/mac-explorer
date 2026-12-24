@@ -49,6 +49,68 @@ struct FeaturesAndBugFixesTests {
         #expect(!row.copyButton.isEnabled)  // no folder shown yet
     }
 
+    @Test func listAndPreviewBothStartBelowThePathRow() throws {
+        let store = try FolderSettingsStore(databaseURL: nil)
+        let controller = BrowserWindowController(store: store, preferences: AppPreferences(), offscreen: true)
+        defer { controller.close() }
+        controller.open(folder: scratch.root, selecting: [], cascadingFrom: nil)
+        let window = try #require(controller.window)
+        #expect(!controller.previewItem.isCollapsed)
+
+        func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
+        func check() {
+            window.layoutIfNeeded()
+            let pathRow = frame(controller.pathRow.view)
+            let list = frame(controller.fileArea.view)
+            let preview = frame(controller.preview.view)
+            // Top to bottom: the toolbar, the path row, then the two panes, equally high.
+            #expect(pathRow.maxY <= window.contentLayoutRect.maxY)
+            #expect(list.maxY <= pathRow.minY)
+            #expect(preview.maxY == list.maxY)
+            #expect(preview.minY == list.minY)
+            #expect(frame(controller.innerSplit.splitView).maxY == list.maxY)
+            // What makes macOS back the toolbar and the path row in one piece: a scroll view
+            // under them, as wide as both panes together and reaching the top of the window.
+            let backdrop = frame(controller.contentArea.backdrop)
+            #expect(backdrop.maxY == window.frame.height)
+            #expect(backdrop.minX == list.minX)
+            #expect(backdrop.maxX == preview.maxX)
+        }
+        check()
+
+        // Hide Toolbar: the panes grow by its height and still start below the path row.
+        let height = frame(controller.preview.view).height
+        window.toolbar?.isVisible = false
+        check()
+        #expect(frame(controller.preview.view).height > height)
+    }
+
+    /// A tripwire on macOS itself, not on this app's code. The band behind the toolbar and the
+    /// path row is painted by AppKit, by a private view per scroll view (`NSScrollPocket` on
+    /// macOS 27.2). The window relies on there being one of them across the list and the preview
+    /// pane together. If this fails after a macOS update, look at the top of a real window: a
+    /// toolbar in two shades means `ContentAreaViewController` needs another way.
+    @Test func macOSBacksTheToolbarAndPathRowInOnePieceAcrossBothPanes() throws {
+        let store = try FolderSettingsStore(databaseURL: nil)
+        let controller = BrowserWindowController(store: store, preferences: AppPreferences(), offscreen: true)
+        defer { controller.close() }
+        controller.open(folder: scratch.root, selecting: [], cascadingFrom: nil)
+        let window = try #require(controller.window)
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        let frameView = try #require(window.contentView?.superview)
+
+        func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
+        func backings(in view: NSView) -> [NSRect] {
+            let own = String(describing: type(of: view)).contains("ScrollPocket") ? [frame(view)] : []
+            return own + view.subviews.flatMap(backings)
+        }
+        let panes = frame(controller.innerSplit.splitView)
+        let band = NSRect(x: panes.minX, y: panes.maxY, width: panes.width, height: window.frame.height - panes.maxY)
+        #expect(band.height > 60)
+        #expect(backings(in: frameView).contains(band))
+    }
+
     @Test func defaultTerminalPreferenceAndLauncherDiscovery() throws {
         let suiteName = "com.sebastienguillon.MacExplorer.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))

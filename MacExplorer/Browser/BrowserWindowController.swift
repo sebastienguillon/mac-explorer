@@ -32,6 +32,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     let fileArea: FileAreaViewController
     let preview: PreviewViewController
     let pathRow: PathRowViewController
+    private(set) lazy var contentArea = ContentAreaViewController(panes: innerSplit)
     let sidebarItem: NSSplitViewItem
     let previewItem: NSSplitViewItem
     private var toolbarController: BrowserToolbar?
@@ -140,7 +141,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         innerSplit.addSplitViewItem(fileItem)
         innerSplit.addSplitViewItem(previewItem)
 
-        let contentItem = NSSplitViewItem(viewController: innerSplit)
+        // The list and the preview pane both start below the toolbar and the path row.
+        let contentItem = NSSplitViewItem(viewController: contentArea)
         contentItem.addTopAlignedAccessoryViewController(pathRow)
         outerSplit.addSplitViewItem(sidebarItem)
         outerSplit.addSplitViewItem(contentItem)
